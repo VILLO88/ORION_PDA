@@ -194,6 +194,52 @@ const Gallery = ({ slug, version, count }: { slug: string; version: string; coun
   );
 };
 
+/** The launcher icon as ORION draws it: 48x48, 1 bit, enlarged without
+ *  smoothing. No icon: a frame with the initial, like the launcher. */
+const AppIcon = ({ icon, title, size = 48 }: { icon: string | null; title: string; size?: number }) => {
+  const url = useMemo(() => {
+    if (!icon) return "";
+    const bits = Uint8Array.from(atob(icon), (c) => c.charCodeAt(0));
+    if (bits.length !== 288) return "";
+    const c = document.createElement("canvas");
+    c.width = 48;
+    c.height = 48;
+    const g = c.getContext("2d");
+    if (!g) return "";
+    const img = g.createImageData(48, 48);
+    for (let y = 0; y < 48; y++)
+      for (let x = 0; x < 48; x++) {
+        const black = bits[y * 6 + (x >> 3)] & (0x80 >> (x & 7));
+        const o = (y * 48 + x) * 4;
+        const v = black ? 24 : 250;
+        img.data[o] = img.data[o + 1] = img.data[o + 2] = v;
+        img.data[o + 3] = 255;
+      }
+    g.putImageData(img, 0, 0);
+    return c.toDataURL();
+  }, [icon]);
+  if (url)
+    return (
+      <img
+        src={url}
+        alt=""
+        width={size}
+        height={size}
+        className="shrink-0 rounded-md border border-zinc-200 dark:border-zinc-700"
+        style={{ imageRendering: "pixelated", width: size, height: size }}
+      />
+    );
+  return (
+    <div
+      className="flex shrink-0 items-center justify-center rounded-md border-2 border-zinc-400 bg-[#fafafa] font-bold text-zinc-800 dark:border-zinc-500"
+      style={{ width: size, height: size, fontSize: size * 0.45 }}
+      title="No icon: ORION draws the initial"
+    >
+      {(title || "?").charAt(0).toUpperCase()}
+    </div>
+  );
+};
+
 const StatusBadge = ({ status }: { status: "pending" | "approved" | "rejected" }) => (
   <span
     className={`rounded px-1.5 py-0.5 text-[10px] font-semibold uppercase ${
@@ -553,7 +599,8 @@ const Browse = ({ ctx }: { ctx: Ctx }) => {
                   <Shot slug={a.slug} version={a.version} i={0} className="mb-1 h-36 w-full rounded-md" />
                 )}
                 <div className="flex items-start justify-between gap-2">
-                  <div className="min-w-0">
+                  <AppIcon icon={a.icon} title={a.title} size={48} />
+                  <div className="min-w-0 flex-1">
                     <p className="truncate font-semibold text-zinc-900 dark:text-zinc-100">{a.title}</p>
                     <p className="text-xs text-zinc-500 dark:text-zinc-400">
                       by {a.author} · {cap(a.category)} · v{a.version}
@@ -652,6 +699,8 @@ const AppPage = ({ slug, ctx, onBack }: { slug: string; ctx: Ctx; onBack: () => 
 
       <div className="ui-card flex flex-col gap-3 p-5">
         <div className="flex flex-wrap items-start justify-between gap-3">
+          <div className="flex items-start gap-4">
+          <AppIcon icon={a.icon} title={a.title} size={72} />
           <div>
             <h2 className="text-xl font-semibold text-zinc-900 dark:text-zinc-100">{a.title}</h2>
             <p className="text-sm text-zinc-500 dark:text-zinc-400">
@@ -664,6 +713,7 @@ const AppPage = ({ slug, ctx, onBack }: { slug: string; ctx: Ctx; onBack: () => 
                 {a.hidden ? "Hidden by a moderator: nobody else sees it." : "Not public yet: waiting for a moderator."}
               </p>
             )}
+          </div>
           </div>
           <div className="flex flex-col items-end gap-2">
             {provaVersione && (
@@ -1167,6 +1217,10 @@ const MyApps = ({ ctx, onSignIn }: { ctx: Ctx; onSignIn: () => void }) => {
               {e}
             </p>
           ))}
+          <div className="flex items-center gap-3 text-xs text-zinc-500">
+            <AppIcon icon={draft.icon} title={draft.title} size={48} />
+            {draft.icon ? "The icon ORION's launcher and the store will show (data/icon.pbm)." : "No icon yet: this is what the launcher draws instead."}
+          </div>
           {draft.warnings.map((w) => (
             <p key={w} className="text-xs text-zinc-500">
               {w}
@@ -1421,6 +1475,7 @@ const Moderation = ({ ctx }: { ctx: Ctx }) => {
         q.map((v) => (
           <div key={v.id} className="ui-card flex flex-col gap-2 p-4">
             <div className="flex flex-wrap items-center gap-2">
+              <AppIcon icon={v.icon} title={v.title} size={40} />
               <b className="text-zinc-900 dark:text-zinc-100">{v.title}</b>
               <span className="font-mono text-xs text-zinc-500">
                 {v.slug} {v.version}

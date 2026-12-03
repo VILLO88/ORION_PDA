@@ -242,6 +242,31 @@ export async function uninstallIn(appsDir: string, req: { slug: string; removeDa
 
 /** The same reading the store server does on every upload,
  *  shown to the author before sending. */
+/** The launcher icon in data/icon.pbm, read as the firmware reads it
+ *  (app_launcher.c): binary PBM "P4", 48 48, one whitespace, 288 bytes, no
+ *  comments. Base64 of the 288 bytes, or null with the reason. */
+function iconOf(files: { path: string; data: Buffer }[]): { icon: string | null; why?: string } {
+  const f = files.find((x) => x.path === "data/icon.pbm");
+  if (!f) return { icon: null, why: "none" };
+  const d = f.data;
+  if (d.length < 12 || d[0] !== 0x50 || d[1] !== 0x34) return { icon: null, why: "not a binary PBM (P4)" };
+  let i = 2;
+  const nums: number[] = [];
+  while (nums.length < 2 && i < d.length) {
+    while (i < d.length && [9, 10, 13, 32].includes(d[i])) i++;
+    if (d[i] === 0x23) return { icon: null, why: "comments in the header are not read by ORION" };
+    let n = 0;
+    const k = i;
+    while (i < d.length && d[i] >= 48 && d[i] <= 57) n = n * 10 + (d[i++] - 48);
+    if (i === k) return { icon: null, why: "bad header" };
+    nums.push(n);
+  }
+  i++;
+  if (nums[0] !== 48 || nums[1] !== 48) return { icon: null, why: `${nums[0]}x${nums[1]} instead of 48x48` };
+  if (d.length - i < 288) return { icon: null, why: "too short" };
+  return { icon: d.subarray(i, i + 288).toString("base64") };
+}
+
 function flagsOf(files: { path: string; data: Buffer }[]): StoreFlag[] {
   const flags = new Set<StoreFlag>();
   for (const f of files) {
@@ -279,7 +304,7 @@ function leggiTesta(src: string) {
     /* The summary may continue on the next lines, until a key or a blank comment. */
     for (i = 1; i < righe.length; i++) {
       const m = /^--\s?(.*)$/.exec(righe[i]);
-      if (!m || !m[1].trim() || /^\s*(category|version|api|title)\s*:/i.test(m[1])) break;
+      if (!m || !m[1].trim() || /^\s*(category|version|api|title|name|description)\s*:/i.test(m[1])) break;
       parti.push(m[1].trim());
     }
     out.summary = parti.join(" ");
@@ -287,13 +312,16 @@ function leggiTesta(src: string) {
   for (; i < righe.length; i++) {
     const m = /^--\s?(.*)$/.exec(righe[i]);
     if (!m) break;
-    const k = /^\s*(category|version|api|title)\s*:\s*(.+)$/i.exec(m[1]);
+    const k = /^\s*(category|version|api|title|name|description)\s*:\s*(.+)$/i.exec(m[1]);
     if (k) {
       const v = k[2].trim();
       const key = k[1].toLowerCase();
       if (key === "category") out.category = v.toLowerCase();
       else if (key === "version") out.version = v;
       else if (key === "api") out.minApi = v;
+      /* `-- name:` and `-- description:` are what the launcher shows
+         (firmware V3 0.19): the same text goes to the store. */
+      else if (key === "description") out.summary = v;
       else out.title = v;
       continue;
     }
@@ -394,6 +422,12 @@ export async function readSource(luaPath: string): Promise<StorePublishDraft> {
   const { slug, files, tutti, errors, warnings } = await filesOf(luaPath);
   const t = leggiTesta(files[0].data.toString("utf-8"));
   if (!t.category) warnings.push('No "-- category:" line in the script: choose one below.');
+  const ico = iconOf(files);
+  if (ico.why === "none") {
+    warnings.push("No icon (data/icon.pbm): ORION's launcher will draw the initial. Make one from any picture with tools/icon.py of the SDK.");
+  } else if (!ico.icon) {
+    warnings.push(`data/icon.pbm is not a launcher icon (${ico.why}): it must be a 48x48 binary PBM. tools/icon.py of the SDK makes one.`);
+  }
   return {
     luaPath,
     slug,
@@ -409,6 +443,7 @@ export async function readSource(luaPath: string): Promise<StorePublishDraft> {
     flags: flagsOf(files),
     errors,
     warnings,
+    icon: ico.icon,
   };
 }
 

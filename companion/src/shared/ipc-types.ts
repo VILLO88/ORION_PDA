@@ -1395,6 +1395,9 @@ export interface StoreApp {
   updatedAt: string;
   /** How many screenshots the shown version has. */
   screenshots: number;
+  /** The launcher icon: base64 of the 288 bytes of data/icon.pbm (48x48,
+   *  1 bit, 1 = black, rows of 6 bytes), or null. */
+  icon: string | null;
 }
 
 export interface StoreAppDetail extends StoreApp {
@@ -1500,6 +1503,9 @@ export interface StorePublishDraft extends StoreManifest {
   errors: string[];
   /** Things worth knowing (files skipped, no data folder...). */
   warnings: string[];
+  /** The launcher icon found in data/icon.pbm, as StoreApp.icon; null = none
+   *  or not valid (a warning says which). */
+  icon: string | null;
 }
 
 export interface StorePublishRequest {
@@ -1519,6 +1525,8 @@ export interface StorePublishResponse {
   flags: StoreFlag[];
   screenshots: number;
   screenshotsInherited: boolean;
+  /** Whether data/icon.pbm was a valid launcher icon. */
+  icon: boolean;
 }
 
 /** An app's files as the store packs them: `<slug>.lua` and `data/...`. */
@@ -1564,6 +1572,7 @@ export interface StoreQueueItem {
   sha256: string;
   flags: StoreFlag[];
   screenshots: number;
+  icon: string | null;
   createdAt: string;
 }
 

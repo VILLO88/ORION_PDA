@@ -129,7 +129,7 @@ committed. The `ffmpeg`/`ffprobe` binaries are **gitignored** because
 they're heavy and easy to re-download; CI fetches them on every run, and
 in local dev you can run a one-off:
 
-- **macOS**: [osxexperts.net](https://osxexperts.net) static builds → `src/main/resources/ffmpeg/darwin-arm64/`
+- **macOS**: ffmpeg/ffprobe 7.1 static arm64, from the [`build-deps-ffmpeg-macos`](https://github.com/VILLO88/ORION_PDA/releases/tag/build-deps-ffmpeg-macos) release (the osxexperts.net builds, which that site no longer serves) → `src/main/resources/ffmpeg/darwin-arm64/`
 - **Windows**: [gyan.dev essentials](https://www.gyan.dev/ffmpeg/builds/) → `src/main/resources/ffmpeg/win32-x64/`
 - **Linux**: [johnvansickle static](https://johnvansickle.com/ffmpeg/) → `src/main/resources/ffmpeg/linux-x64/`
 

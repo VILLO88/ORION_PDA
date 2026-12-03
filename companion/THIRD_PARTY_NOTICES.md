@@ -13,7 +13,9 @@ GPL components (for example libx264 and libmp3lame).
 
 - Source code: <https://ffmpeg.org/download.html>
 - Windows builds: gyan.dev, "release essentials" <https://www.gyan.dev/ffmpeg/builds/>
-- macOS builds: osxexperts.net <https://www.osxexperts.net>
+- macOS builds: osxexperts.net <https://www.osxexperts.net>, version 7.1; since that
+  site stopped serving it, the same files are kept in the release
+  <https://github.com/VILLO88/ORION_PDA/releases/tag/build-deps-ffmpeg-macos>
 - Linux builds: John Van Sickle's static builds <https://johnvansickle.com/ffmpeg/>
 
 Each build site publishes the exact configuration and the matching source.

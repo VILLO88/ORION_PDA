@@ -1,6 +1,23 @@
 # Changelog
 
 
+## [0.13.3] — 3 dicembre 2026
+
+**Le app nello store hanno l'icona.** E' la stessa che il launcher di ORION
+mostra dal firmware V3 0.19: un file `icon.pbm` di 48x48 a 1 bit nella
+cartella dell'app (`data/icon.pbm` nel pacchetto). Compare nelle schede dello
+store, nella pagina dell'app e nella coda di moderazione; un'app senza icona
+mostra un riquadro con l'iniziale, come sul dispositivo.
+
+**Pubblicare**: il modulo mostra l'anteprima dell'icona e avvisa se manca o
+non e' valida; si fa da qualunque immagine con `tools/icon.py` della SDK.
+Titolo e sommario si compilano da soli dalle righe `-- name:` e
+`-- description:` dello script, se ci sono.
+
+Le app pubblicate prima di oggi non hanno icona finche' non si pubblica una
+versione nuova che la contiene.
+
+
 ## [0.13.2] — 3 dicembre 2026
 
 **L'aggiornamento del firmware dalla Companion ora parte da solo, anche su
