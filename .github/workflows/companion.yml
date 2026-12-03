@@ -54,8 +54,13 @@ jobs:
         run: |
           dest=src/main/resources/ffmpeg/darwin-arm64
           mkdir -p "$dest"
-          curl -fsSL -o ffmpeg.zip  https://www.osxexperts.net/ffmpeg71arm.zip
-          curl -fsSL -o ffprobe.zip https://www.osxexperts.net/ffprobe71arm.zip
+          # osxexperts answers 429 (too many requests) to GitHub's runners now
+          # and then (3/12/2026, twice in a row): retry, with a pause, rather
+          # than fail the whole release on it.
+          get() { curl -fsSL --retry 6 --retry-delay 30 --retry-all-errors -o "$1" "$2"; }
+          get ffmpeg.zip  https://www.osxexperts.net/ffmpeg71arm.zip
+          sleep 10
+          get ffprobe.zip https://www.osxexperts.net/ffprobe71arm.zip
           unzip -o -q ffmpeg.zip  -d "$dest"
           unzip -o -q ffprobe.zip -d "$dest"
           rm -rf "$dest/__MACOSX"
@@ -158,7 +163,7 @@ jobs:
         run: |
           dest=src/main/resources/ffmpeg/linux-x64
           mkdir -p "$dest"
-          curl -fsSL -o ffmpeg.tar.xz https://johnvansickle.com/ffmpeg/releases/ffmpeg-release-amd64-static.tar.xz
+          curl -fsSL --retry 6 --retry-delay 30 --retry-all-errors -o ffmpeg.tar.xz https://johnvansickle.com/ffmpeg/releases/ffmpeg-release-amd64-static.tar.xz
           tar -xf ffmpeg.tar.xz
           src=$(find . -maxdepth 1 -type d -name 'ffmpeg-*-amd64-static' | head -n1)
           cp "$src/ffmpeg" "$src/ffprobe" "$dest/"
