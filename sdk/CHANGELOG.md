@@ -24,10 +24,6 @@ comportamento dipende dalla versione del firmware, guarda questo elenco.
   promemoria del calendario, anche da spento. Il firmware sceglie il prossimo
   fra calendario (30 minuti prima) e sveglie delle app (all'ora esatta).
   L'emulatore le conserva in `/apps/alarms.tsv` ma non suona.
-- **`orion.looper`**: una loop station a quattro tracce dal microfono,
-  mescolata nel firmware a 48 kHz (registra, overdub, muto, volume, annulla).
-  Nell'emulatore il microfono e' quello del computer, e `orion.mic` ora
-  funziona anche li'. Esempio: `looper.lua`.
 - **Esempi nuovi**: `todo.lua` (liste, sveglie), `shopping.lua` (spesa per
   reparto), `code.lua` (editor ed esecuzione di app sulla scheda, con
   l'editor in `examples/code/`).
