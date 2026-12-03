@@ -10,6 +10,8 @@
 #include "orion_api.h"
 #include "lua.h"
 #include "lauxlib.h"
+#include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <math.h>
 
@@ -240,6 +242,40 @@ static int l_f_write(lua_State *L)
         return 2;
     }
     lua_pushinteger(L, fatti);
+    return 1;
+}
+
+/* f:seek(pos) and f:tell(). Positions are Lua integers, 32-bit signed on
+   the device: a file read with seek must stay under 2 GB. */
+static int l_f_seek(lua_State *L)
+{
+    file_box_t   *b   = box(L);
+    const lua_Integer pos = luaL_checkinteger(L, 2);
+
+    if (b->h == NULL) { lua_pushnil(L); lua_pushstring(L, "file closed"); return 2; }
+    if ((pos < 0) || (o->version < 0x000300u) || (o->fs->seek == NULL))
+    {
+        lua_pushnil(L);
+        lua_pushstring(L, (pos < 0) ? "negative position" : "seek not in this firmware");
+        return 2;
+    }
+    if (o->fs->seek(b->h, (uint32_t)pos) != ORION_OK)
+    {
+        lua_pushnil(L); lua_pushstring(L, "seek failed"); return 2;
+    }
+    lua_pushboolean(L, 1);
+    return 1;
+}
+
+static int l_f_tell(lua_State *L)
+{
+    file_box_t *b = box(L);
+
+    if ((b->h == NULL) || (o->version < 0x000300u) || (o->fs->tell == NULL))
+    {
+        lua_pushnil(L); return 1;
+    }
+    lua_pushinteger(L, (lua_Integer)o->fs->tell(b->h));
     return 1;
 }
 
@@ -617,6 +653,60 @@ static int l_date_time(lua_State *L)
     return 6;
 }
 
+/* orion.sys.alarm(id, year, month, day, hour, minute, title) -> true, or
+   nil and a reason. Alarms are 0.4.0: older firmware says so. */
+static bool alarm_c(lua_State *L)
+{
+    if ((o->version >= 0x000400u) && (o->sys->alarm_set != NULL)) return true;
+    lua_pushnil(L);
+    lua_pushstring(L, "alarms not in this firmware");
+    return false;
+}
+
+static int l_alarm(lua_State *L)
+{
+    orion_result_t r;
+
+    if (!alarm_c(L)) return 2;
+    r = o->sys->alarm_set(luaL_checkstring(L, 1),
+                          (int)luaL_checkinteger(L, 2), (int)luaL_checkinteger(L, 3),
+                          (int)luaL_checkinteger(L, 4), (int)luaL_checkinteger(L, 5),
+                          (int)luaL_checkinteger(L, 6), luaL_optstring(L, 7, ""));
+    if (r == ORION_OK) { lua_pushboolean(L, 1); return 1; }
+    lua_pushnil(L);
+    lua_pushstring(L, (r == ORION_ERR_ARG)      ? "no such date, or not in the future" :
+                      (r == ORION_ERR_NO_SPACE) ? "32 alarms already" : "card error");
+    return 2;
+}
+
+static int l_alarm_clear(lua_State *L)
+{
+    if (!alarm_c(L)) return 2;
+    lua_pushboolean(L, o->sys->alarm_clear(luaL_optstring(L, 1, NULL)) == ORION_OK);
+    return 1;
+}
+
+static int l_alarms(lua_State *L)
+{
+    orion_alarm_t a;
+
+    if (!alarm_c(L)) return 2;
+    lua_newtable(L);
+    for (int i = 0; o->sys->alarm_get(i, &a); i++)
+    {
+        lua_createtable(L, 0, 7);
+        lua_pushstring(L, a.id);     lua_setfield(L, -2, "id");
+        lua_pushinteger(L, a.year);  lua_setfield(L, -2, "year");
+        lua_pushinteger(L, a.month); lua_setfield(L, -2, "month");
+        lua_pushinteger(L, a.day);   lua_setfield(L, -2, "day");
+        lua_pushinteger(L, a.hour);  lua_setfield(L, -2, "hour");
+        lua_pushinteger(L, a.minute);lua_setfield(L, -2, "minute");
+        lua_pushstring(L, a.title);  lua_setfield(L, -2, "title");
+        lua_rawseti(L, -2, i + 1);
+    }
+    return 1;
+}
+
 static int l_content_area(lua_State *L)
 {
     int x, y, w, h;
@@ -801,6 +891,7 @@ static const luaL_Reg PREF[] = {
 
 static const luaL_Reg FILEMT[] = {
     {"read", l_f_read}, {"write", l_f_write}, {"close", l_f_close},
+    {"seek", l_f_seek}, {"tell", l_f_tell},
     {NULL, NULL}
 };
 
@@ -1187,6 +1278,7 @@ static int l_fps(lua_State *Ls)
 
 static const luaL_Reg SYS[] = {
     {"ms", l_ms}, {"set_fps", l_set_fps}, {"fps", l_fps}, {"battery", l_battery}, {"is_charging", l_is_charging},
+    {"alarm", l_alarm}, {"alarm_clear", l_alarm_clear}, {"alarms", l_alarms},
     {"date_time", l_date_time}, {"content_area", l_content_area},
     {"version", l_version}, {"exit", l_exit}, {"log", l_log},
     {NULL, NULL}
@@ -1484,6 +1576,337 @@ static const luaL_Reg BLE[] = {
     {NULL, NULL}
 };
 
+/* ==========================================================================
+ *  LoRa radio (Meshtastic)
+ * ==========================================================================
+ * Node numbers are 32-bit and Lua integers here are 32-bit signed, so a
+ * number above 0x7FFFFFFF is negative in Lua. It still round-trips and
+ * formats right with %08x; every node also carries `id`, the "!a1b2c3d4"
+ * string Meshtastic shows, and send() takes either.
+ */
+static void mesh_id(char *out, uint32_t num) { snprintf(out, 12, "!%08lx", (unsigned long)num); }
+
+static void mesh_nodo(lua_State *L, const orion_mesh_node_t *n)
+{
+    char id[12];
+
+    mesh_id(id, n->num);
+    lua_pushinteger(L, (lua_Integer)(int32_t)n->num); lua_setfield(L, -2, "num");
+    lua_pushstring(L, id);                            lua_setfield(L, -2, "id");
+    lua_pushstring(L, n->long_name);                  lua_setfield(L, -2, "long_name");
+    lua_pushstring(L, n->short_name);                 lua_setfield(L, -2, "short_name");
+    if (n->snr_ok)       { lua_pushnumber(L, n->snr);         lua_setfield(L, -2, "snr"); }
+    if (n->last_heard)   { lua_pushinteger(L, (lua_Integer)n->last_heard); lua_setfield(L, -2, "last_heard"); }
+    if (n->hops >= 0)    { lua_pushinteger(L, n->hops);       lua_setfield(L, -2, "hops"); }
+    if (n->battery >= 0) { lua_pushinteger(L, n->battery);    lua_setfield(L, -2, "battery"); }
+}
+
+static int l_me_present(lua_State *L) { lua_pushboolean(L, o->mesh->present()); return 1; }
+
+static int l_me_state(lua_State *L)
+{
+    static const char *const S[] = { "off", "connecting", "ready", "no answer" };
+    const int s = o->mesh->state();
+
+    lua_pushstring(L, ((s >= 0) && (s <= 3)) ? S[s] : "off");
+    return 1;
+}
+
+static int l_me_on(lua_State *L)
+{
+    const orion_result_t r = o->mesh->on();
+
+    if (r == ORION_ERR_NOT_FOUND) { lua_pushnil(L); lua_pushstring(L, "no radio"); return 2; }
+    return esito(L, r);
+}
+
+static int l_me_me(lua_State *L)
+{
+    orion_mesh_node_t n;
+
+    if (!o->mesh->me(&n)) { lua_pushnil(L); return 1; }
+    lua_newtable(L);
+    mesh_nodo(L, &n);
+    return 1;
+}
+
+static int l_me_nodes(lua_State *L)
+{
+    const int         tot = o->mesh->node_count();
+    orion_mesh_node_t n;
+    int               k = 0;
+
+    lua_createtable(L, tot, 0);
+    for (int i = 0; i < tot; i++)
+    {
+        if (!o->mesh->node(i, &n)) continue;
+        lua_newtable(L);
+        mesh_nodo(L, &n);
+        lua_rawseti(L, -2, ++k);
+    }
+    return 1;
+}
+
+static int l_me_channels(lua_State *L)
+{
+    int k = 0;
+
+    lua_newtable(L);
+    for (int i = 0; i < 8; i++)
+    {
+        const char *nm = o->mesh->channel(i);
+        if (nm == NULL) continue;
+        lua_newtable(L);
+        lua_pushinteger(L, i); lua_setfield(L, -2, "index");
+        lua_pushstring(L, nm); lua_setfield(L, -2, "name");
+        lua_rawseti(L, -2, ++k);
+    }
+    return 1;
+}
+
+/* `to` as a number, or as "!a1b2c3d4" */
+static uint32_t mesh_dest(lua_State *L, int idx)
+{
+    if (lua_type(L, idx) == LUA_TSTRING)
+    {
+        const char *s = lua_tostring(L, idx);
+        if (*s == '!') s++;
+        return (uint32_t)strtoul(s, NULL, 16);
+    }
+    return (uint32_t)(int32_t)luaL_checkinteger(L, idx);
+}
+
+static int l_me_send(lua_State *L)
+{
+    size_t         n;
+    const char    *s  = luaL_checklstring(L, 1, &n);
+    uint32_t       to = ORION_MESH_BROADCAST, id = 0U;
+    int            ch = 0;
+    bool           ack = false;
+    orion_result_t r;
+
+    if (lua_istable(L, 2))
+    {
+        if (lua_getfield(L, 2, "to") != LUA_TNIL) to = mesh_dest(L, -1);
+        lua_pop(L, 1);
+        if (lua_getfield(L, 2, "channel") != LUA_TNIL) ch = (int)luaL_checkinteger(L, -1);
+        lua_pop(L, 1);
+        lua_getfield(L, 2, "ack");
+        ack = lua_toboolean(L, -1);
+        lua_pop(L, 1);
+    }
+    r = o->mesh->send(s, (int)n, to, ch, ack, &id);
+    if (r != ORION_OK)
+    {
+        lua_pushnil(L);
+        lua_pushstring(L, (r == ORION_ERR_ARG)       ? "1..233 bytes of text" :
+                          (r == ORION_ERR_BUSY)      ? "too soon (one text every 2 s)" :
+                          (r == ORION_ERR_NOT_FOUND) ? "not ready" : "send failed");
+        return 2;
+    }
+    lua_pushinteger(L, (lua_Integer)(int32_t)id);
+    return 1;
+}
+
+static int l_me_receive(lua_State *L)
+{
+    static const char *const D[] = { "sent", "relayed", "delivered", "failed" };
+    /* ~280 bytes: off the C stack, which Lua shares with the firmware */
+    static orion_mesh_event_t e;
+    char id[12];
+
+    if (!o->mesh->receive(&e)) { lua_pushnil(L); return 1; }
+    lua_newtable(L);
+    if (e.type == ORION_MESH_EV_TEXT)
+    {
+        lua_pushstring(L, "text");                         lua_setfield(L, -2, "type");
+        lua_pushinteger(L, (lua_Integer)(int32_t)e.from);  lua_setfield(L, -2, "from");
+        mesh_id(id, e.from);
+        lua_pushstring(L, id);                             lua_setfield(L, -2, "from_id");
+        lua_pushinteger(L, (lua_Integer)(int32_t)e.to);    lua_setfield(L, -2, "to");
+        lua_pushboolean(L, e.to != ORION_MESH_BROADCAST);  lua_setfield(L, -2, "direct");
+        lua_pushinteger(L, e.channel);                     lua_setfield(L, -2, "channel");
+        lua_pushinteger(L, (lua_Integer)(int32_t)e.id);    lua_setfield(L, -2, "id");
+        lua_pushstring(L, e.text);                         lua_setfield(L, -2, "text");
+        if (e.snr_ok) { lua_pushnumber(L, e.snr);          lua_setfield(L, -2, "snr"); }
+    }
+    else if (e.type == ORION_MESH_EV_ACK)
+    {
+        lua_pushstring(L, "ack");                          lua_setfield(L, -2, "type");
+        lua_pushinteger(L, (lua_Integer)(int32_t)e.id);    lua_setfield(L, -2, "id");
+        lua_pushstring(L, ((e.delivery >= 0) && (e.delivery <= 3)) ? D[e.delivery] : "sent");
+        lua_setfield(L, -2, "state");
+    }
+    else
+    {
+        orion_mesh_node_t n;
+        lua_pushstring(L, "node");                         lua_setfield(L, -2, "type");
+        /* the node as it is now, found by number */
+        for (int i = 0; i < o->mesh->node_count(); i++)
+        {
+            if (o->mesh->node(i, &n) && (n.num == e.from)) { mesh_nodo(L, &n); break; }
+        }
+    }
+    return 1;
+}
+
+static int l_me_lost(lua_State *L) { lua_pushinteger(L, o->mesh->lost()); return 1; }
+
+/* {lat, lon, alt?, source, age, fix_age?, sats?, hdop?}, or nil. Lua numbers are
+   32-bit floats here: lat and lon carry about 0.5 m of rounding. */
+static int l_me_position(lua_State *L)
+{
+    static const char *const SRC[] = { "unknown", "fixed", "gps", "external" };
+    orion_mesh_position_t p;
+
+    if ((o->mesh->position == NULL) || !o->mesh->position(&p)) { lua_pushnil(L); return 1; }
+    lua_newtable(L);
+    lua_pushnumber(L, (lua_Number)p.lat_e7 / 1e7);  lua_setfield(L, -2, "lat");
+    lua_pushnumber(L, (lua_Number)p.lon_e7 / 1e7);  lua_setfield(L, -2, "lon");
+    if (p.alt_ok)        { lua_pushinteger(L, p.alt);  lua_setfield(L, -2, "alt"); }
+    lua_pushstring(L, ((p.source >= 0) && (p.source <= 3)) ? SRC[p.source] : "unknown");
+    lua_setfield(L, -2, "source");
+    lua_pushinteger(L, (lua_Integer)p.age_s);       lua_setfield(L, -2, "age");
+    if (p.fix_age_s >= 0) { lua_pushinteger(L, (lua_Integer)p.fix_age_s); lua_setfield(L, -2, "fix_age"); }
+    if (p.sats >= 0)     { lua_pushinteger(L, p.sats); lua_setfield(L, -2, "sats"); }
+    if (p.hdop_x100 >= 0){ lua_pushnumber(L, (lua_Number)p.hdop_x100 / 100); lua_setfield(L, -2, "hdop"); }
+    return 1;
+}
+
+static int l_me_keep_on(lua_State *L)
+{
+    (void)L;
+    if (o->mesh->keep_on != NULL) o->mesh->keep_on();
+    return 0;
+}
+
+static const luaL_Reg MESH[] = {
+    {"present", l_me_present}, {"state", l_me_state}, {"on", l_me_on},
+    {"me", l_me_me}, {"nodes", l_me_nodes}, {"channels", l_me_channels},
+    {"send", l_me_send}, {"receive", l_me_receive}, {"lost", l_me_lost},
+    {"position", l_me_position}, {"keep_on", l_me_keep_on},
+    {NULL, NULL}
+};
+
+/* ==========================================================================
+ *  Looper (0.4.0). Tracks are 1..4 in Lua.
+ * ========================================================================== */
+static int lo_track(lua_State *L, int i)
+{
+    const int t = (int)luaL_checkinteger(L, i);
+    luaL_argcheck(L, (t >= 1) && (t <= ORION_LOOP_TRACKS), i, "track 1..4");
+    return t - 1;
+}
+
+static int lo_esito(lua_State *L, orion_result_t r)
+{
+    if (r == ORION_OK) { lua_pushboolean(L, 1); return 1; }
+    lua_pushnil(L);
+    lua_pushstring(L, (r == ORION_ERR_MEMORY) ? "not enough large memory" :
+                      (r == ORION_ERR_BUSY)   ? "the microphone or the audio is busy" :
+                      (r == ORION_ERR_NOT_FOUND) ? "nothing to undo" : "not possible now");
+    return 2;
+}
+
+static int l_lo_open(lua_State *L)
+{
+    const char *src = luaL_optstring(L, 1, "internal");
+    return lo_esito(L, o->looper->open((strcmp(src, "headset") == 0) ? ORION_MIC_HEADSET
+                                                                      : ORION_MIC_INTERNAL,
+                                       (int)luaL_optinteger(L, 2, 14)));
+}
+static int l_lo_close(lua_State *L)  { (void)L; o->looper->close(); return 0; }
+static int l_lo_record(lua_State *L) { return lo_esito(L, o->looper->record(lo_track(L, 1))); }
+static int l_lo_stop(lua_State *L)   { (void)L; o->looper->stop_record(); return 0; }
+static int l_lo_play(lua_State *L)   { o->looper->play(lua_toboolean(L, 1)); return 0; }
+static int l_lo_volume(lua_State *L) { o->looper->volume(lo_track(L, 1), (int)luaL_checkinteger(L, 2)); return 0; }
+static int l_lo_mute(lua_State *L)   { o->looper->mute(lo_track(L, 1), lua_toboolean(L, 2)); return 0; }
+static int l_lo_undo(lua_State *L)   { return lo_esito(L, o->looper->undo()); }
+static int l_lo_clear(lua_State *L)
+{
+    o->looper->clear(lua_isnoneornil(L, 1) ? -1 : lo_track(L, 1));
+    return 0;
+}
+static int l_lo_latency(lua_State *L)
+{
+    o->looper->latency((int)(luaL_checknumber(L, 1) * 48));      /* ms -> frames */
+    return 0;
+}
+
+static void lo_campo_i(lua_State *L, const char *k, int v) { lua_pushinteger(L, v); lua_setfield(L, -2, k); }
+static void lo_campo_b(lua_State *L, const char *k, bool v) { lua_pushboolean(L, v); lua_setfield(L, -2, k); }
+
+/* status([t]) fills `t` if given, so an app asking every frame makes no
+   garbage: a new table with four tracks of 32 points each is ~4 KB. */
+static int l_lo_status(lua_State *L)
+{
+    static const char *const STATI[] = { "empty", "recording", "playing", "overdub" };
+    static const char *const USCITE[] = { "headphones", "speaker", "bluetooth" };
+    orion_loop_status_t st;
+
+    o->looper->status(&st);
+    if (lua_istable(L, 1)) lua_settop(L, 1); else { lua_settop(L, 0); lua_createtable(L, 0, 14); }
+
+    lo_campo_b(L, "open", st.open);
+    lo_campo_b(L, "playing", st.playing);
+    lo_campo_i(L, "rate", st.rate);
+    lo_campo_i(L, "master", st.master);
+    lo_campo_i(L, "position", st.position);
+    lo_campo_i(L, "elapsed", st.elapsed);
+    lo_campo_i(L, "recording", st.recording + 1);      /* 0 = none */
+    lo_campo_i(L, "recorded", st.recorded);
+    lo_campo_i(L, "max", st.max_frames);
+    lo_campo_i(L, "input", st.input_level);
+    lua_pushstring(L, USCITE[(st.output >= 0 && st.output <= 2) ? st.output : 0]);
+    lua_setfield(L, -2, "output");
+    lo_campo_i(L, "latency", st.latency / 48);
+
+    if (lua_getfield(L, -1, "tracks") != LUA_TTABLE)
+    {
+        lua_pop(L, 1);
+        lua_createtable(L, ORION_LOOP_TRACKS, 0);
+        lua_pushvalue(L, -1);
+        lua_setfield(L, -3, "tracks");
+    }
+    for (int t = 0; t < ORION_LOOP_TRACKS; t++)
+    {
+        const orion_loop_track_t *k = &st.track[t];
+
+        if (lua_rawgeti(L, -1, t + 1) != LUA_TTABLE)
+        {
+            lua_pop(L, 1);
+            lua_createtable(L, 0, 6);
+            lua_pushvalue(L, -1);
+            lua_rawseti(L, -3, t + 1);
+        }
+        lua_pushstring(L, STATI[(k->state >= 0 && k->state <= 3) ? k->state : 0]);
+        lua_setfield(L, -2, "state");
+        lo_campo_i(L, "length", k->length);
+        lo_campo_i(L, "volume", k->volume);
+        lo_campo_b(L, "muted", k->muted);
+        lo_campo_i(L, "level", k->level);
+        if (lua_getfield(L, -1, "wave") != LUA_TTABLE)
+        {
+            lua_pop(L, 1);
+            lua_createtable(L, ORION_LOOP_WAVE, 0);
+            lua_pushvalue(L, -1);
+            lua_setfield(L, -3, "wave");
+        }
+        for (int w = 0; w < ORION_LOOP_WAVE; w++) { lua_pushinteger(L, k->wave[w]); lua_rawseti(L, -2, w + 1); }
+        lua_pop(L, 2);                     /* wave, track */
+    }
+    lua_pop(L, 1);                         /* tracks */
+    return 1;
+}
+
+static const luaL_Reg LOOPER[] = {
+    {"open", l_lo_open}, {"close", l_lo_close}, {"record", l_lo_record},
+    {"stop_record", l_lo_stop}, {"play", l_lo_play}, {"volume", l_lo_volume},
+    {"mute", l_lo_mute}, {"undo", l_lo_undo}, {"clear", l_lo_clear},
+    {"latency", l_lo_latency}, {"status", l_lo_status},
+    {NULL, NULL}
+};
+
 void orion_lua_bind(lua_State *L, const orion_api_t *api)
 {
     o = api;
@@ -1506,6 +1929,8 @@ void orion_lua_bind(lua_State *L, const orion_api_t *api)
     if (api->gpio   != NULL) tabella(L, "gpio",   GPIO);
     if (api->i2c    != NULL) tabella(L, "i2c",    I2C);
     if (api->ble    != NULL) tabella(L, "ble",    BLE);
+    if ((api->version >= 0x000300u) && (api->mesh != NULL)) tabella(L, "mesh", MESH);
+    if ((api->version >= 0x000400u) && (api->looper != NULL)) tabella(L, "looper", LOOPER);
 
     /* File objects: methods in a metatable; __gc closes forgotten files
        (the firmware closes them on exit as well). */

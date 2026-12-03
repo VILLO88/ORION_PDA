@@ -4,6 +4,67 @@ Le correzioni che prima stavano in mezzo alle pagine ("fino al 16 settembre non
 era vero…") sono qui. Le pagine descrivono come funziona adesso; per sapere se un
 comportamento dipende dalla versione del firmware, guarda questo elenco.
 
+## 3 dicembre 2026 · nome, descrizione e icona nel launcher
+
+- **Il launcher mostra le app a griglia, con un'icona** (firmware V3 0.19), e
+  MENU passa a un elenco con una riga di descrizione. Si dichiarano in testa
+  allo script: `-- name:` e `-- description:`, e l'icona e' un file
+  `icon.pbm` (48x48, 1 bit) nella cartella dell'app. Senza, il launcher usa il
+  nome del file e disegna l'iniziale. Gli esempi le hanno tutte e tre.
+- **`tools/icon.py`**: fa l'icona da qualunque immagine (`--preview` per
+  vederla, `--check` per controllarne una). `make check` controlla le icone
+  degli esempi.
+- **Lo store le mostra** (Orion Companion 0.13.3), e la pubblicazione avvisa
+  se l'icona manca o non e' valida.
+
+## 27 novembre 2026 · sveglie per le app (API 0.4.0)
+
+- **`orion.sys.alarm`, `orion.sys.alarm_clear`, `orion.sys.alarms`**: un'app
+  programma una sveglia per un giorno e un'ora, e ORION suona come per un
+  promemoria del calendario, anche da spento. Il firmware sceglie il prossimo
+  fra calendario (30 minuti prima) e sveglie delle app (all'ora esatta).
+  L'emulatore le conserva in `/apps/alarms.tsv` ma non suona.
+- **`orion.looper`**: una loop station a quattro tracce dal microfono,
+  mescolata nel firmware a 48 kHz (registra, overdub, muto, volume, annulla).
+  Nell'emulatore il microfono e' quello del computer, e `orion.mic` ora
+  funziona anche li'. Esempio: `looper.lua`.
+- **Esempi nuovi**: `todo.lua` (liste, sveglie), `shopping.lua` (spesa per
+  reparto), `code.lua` (editor ed esecuzione di app sulla scheda, con
+  l'editor in `examples/code/`).
+
+## 25 novembre 2026 · l'emulatore in WebAssembly, e l'App Store
+
+- **`make -C emulator web`**: lo stesso emulatore come modulo WebAssembly
+  (`emulator/web/dist/orion-emu.mjs`, un file con dentro i suoni di sistema),
+  per una pagina web. `web/emu_web.c` sostituisce `emu_main.c`; runtime ed
+  `emu_*.c` sono gli stessi, il suono passa da WebAudio. Vuole Emscripten.
+  ⚠️ A 32 bit come la scheda: i limiti di memoria di Lua sono quelli veri, e
+  DOOM gira senza `ORION_LUA_KB=210`. Istruzioni in `emulator/README.md`.
+- **L'Orion Companion lo usa per l'App Store**: chiunque pubblica la sua app
+  (login GitHub, moderazione di ogni versione), tutti la provano nell'emulatore,
+  la installano via USB o Bluetooth, la votano e la commentano. La guida per chi
+  pubblica e' `APP_STORE.md` della Companion; le righe di testa dello script
+  (`-- category:`, `-- version:`, `-- api:`, `-- title:`) compilano il modulo.
+
+## 9 novembre 2026 · `orion.mesh` (API 0.3.0)
+
+- **`orion.mesh`: la radio LoRa (Meshtastic).** Sulle schede con il modulo RAK4630 un'app
+  manda e riceve messaggi attraverso il servizio di sistema: `present`, `state`, `on`,
+  `me`, `nodes`, `channels`, `send`, `receive`, `lost`. La sezione del riferimento non è
+  più "prevista". Rispetto a com'era descritta: i nodi hanno anche `id` (`"!1b2c3d4e"`,
+  e `send` lo accetta come destinatario), c'è `state()`, e non ci sono ancora il modo
+  "usa col telefono", la porta grezza `orion.serial.open(115200, "lora")` e l'ora data al
+  nodo.
+- **Nell'emulatore la rete è simulata** (`emulator/emu_mesh.c`); `ORION_MESH=off` dà un
+  esemplare senza modulo.
+- **`file:seek(pos)` e `file:tell()`.** Una posizione in un file, per leggerlo
+  come una tabella di record fissi. Il firmware usa il fast seek di FatFs: il
+  primo `seek` costruisce la mappa del file sulla card, poi ogni salto costa un
+  calcolo. Posizioni fino a 2 GB.
+- **L'emulatore prende un copione di tasti** (`ORION_TASTI`), per provare
+  un'app senza nessuno alla tastiera.
+- **`orion.mesh.position()`**: la posizione dal GPS del nodo, per le app ("Near me" del lettore di Wikipedia).
+
 ## 26 ottobre 2026 · API 0.2.0
 
 - Nuovi moduli: `orion.gpio`, `orion.i2c`, `orion.ble`, sul connettore J4.

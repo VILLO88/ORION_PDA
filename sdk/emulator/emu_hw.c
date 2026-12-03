@@ -116,3 +116,7 @@ bool keyboard_poll(key_event_t *ev)
 
 /* --- microSD --- */
 bool sd_card_mounted(void) { return true; }
+
+/* The emulator keeps the alarms file (orion_api.c writes it) but does not
+   ring: there is no reminder loop here, sveglia.c is the firmware's. */
+void orion_alarms_changed(void) { }

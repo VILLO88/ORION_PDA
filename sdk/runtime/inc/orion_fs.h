@@ -15,6 +15,13 @@ extern const orion_fs_t ORION_FS;
 /** Sets the name of the app's data/ folder (for Lua, the script name). */
 void orion_fs_set_dati(const char *nome);
 
+/** The name of the app's data/ folder: the app's name, for its alarms. */
+const char *orion_fs_dati(void);
+
+/** The platform hears that the alarms file changed: the firmware
+ *  recomputes the next reminder, the emulator does nothing. */
+void orion_alarms_changed(void);
+
 /** Closes files the app left open. Call whenever an app ends. */
 void orion_fs_chiudi_tutto(void);
 

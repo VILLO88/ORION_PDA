@@ -30,3 +30,34 @@ because objects are bigger on a 64-bit PC; measure memory on the device with
 
 Keys, environment variables and installation on macOS, Linux and Windows are
 in the guide at [orionpda.org/sdk](https://orionpda.org/sdk).
+
+## In a web page (WebAssembly)
+
+The same emulator also builds as a WebAssembly module, used by the Orion
+Companion ("Try" in the App Store) and usable by any page:
+
+```
+brew install emscripten      # once
+make -C emulator web         # -> emulator/web/dist/orion-emu.mjs
+```
+
+One ES module (~1.8 MB) with the wasm and the system sounds inside, so the
+host fetches nothing. `web/emu_web.c` replaces `emu_main.c`: the page owns the
+clock and the keyboard and draws the 536x336 framebuffer on a canvas. The
+runtime and the other `emu_*.c` files are the same as `orion-emu`; sound goes
+through Emscripten's SDL2, i.e. WebAudio.
+
+```js
+import OrionEmu from "./orion-emu.mjs";
+const M = await OrionEmu({ print: console.log, printErr: console.error });
+M.FS.mkdirTree("/card/apps");
+M.FS.writeFile("/card/apps/myapp.lua", bytes);          // data: /card/apps/data/myapp/
+M.ccall("emu_web_avvia", "number", ["string"], ["apps/myapp.lua"]);
+setInterval(() => {
+  M._emu_web_passo();                                   // 0 = the app exited
+  if (M._emu_web_sporco()) draw(M.HEAPU8.subarray(M._emu_web_fb(), M._emu_web_fb() + 536 * 336));
+}, 10);
+M._emu_web_tasto(M.ccall("emu_web_nome", "number", ["string"], ["ENTER"]), 1);  // key down
+```
+
+A page needs `'wasm-unsafe-eval'` in its Content-Security-Policy `script-src`.

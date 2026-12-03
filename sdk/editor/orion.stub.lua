@@ -122,6 +122,23 @@ function orion.sys.battery() end
 function orion.sys.is_charging() end
 --- Year, month, day, hour, minute, second.
 function orion.sys.date_time() end
+--- Rings at that minute, also switched off (API 0.4.0). Same id = move it.
+---@param id string
+---@param year integer
+---@param month integer
+---@param day integer
+---@param hour integer
+---@param minute integer
+---@param title string
+---@return boolean|nil ok, string? reason
+function orion.sys.alarm(id, year, month, day, hour, minute, title) end
+--- Removes an alarm of this app; without id, all of them.
+---@param id? string
+---@return boolean
+function orion.sys.alarm_clear(id) end
+--- This app's alarms still to ring: {id, year, month, day, hour, minute, title}.
+---@return table[]
+function orion.sys.alarms() end
 --- The usable area: x, y, width, height.
 ---@return integer, integer, integer, integer
 function orion.sys.content_area() end
@@ -194,6 +211,13 @@ local file = {}
 function file:read(n) end
 ---@return integer|nil, string|nil
 function file:write(data) end
+--- Moves the position to pos bytes from the start (since 0.3.0; under 2 GB).
+---@param pos integer
+---@return boolean|nil ok, string? reason
+function file:seek(pos) end
+--- The current position.
+---@return integer
+function file:tell() end
 function file:close() end
 
 -- ========================================================================
@@ -367,6 +391,85 @@ function orion.ble.lost() end
 --- The name the phone sees.
 ---@return string
 function orion.ble.name() end
+
+-- ========================================================================
+--  mesh: the LoRa radio (Meshtastic), since 0.3.0; nil on older firmware
+-- ========================================================================
+---@class orion.mesh
+orion.mesh = {}
+--- true if this unit has the LoRa module.
+---@return boolean
+function orion.mesh.present() end
+--- "off", "connecting", "ready" or "no answer".
+---@return string
+function orion.mesh.state() end
+--- Switches the radio on if it is off. Blocks about 3 s.
+---@return boolean|nil ok, string? reason
+function orion.mesh.on() end
+--- Our node, or nil until the node has said who it is.
+---@return table|nil
+function orion.mesh.me() end
+--- The nodes heard: {num, id, long_name, short_name, snr?, last_heard?, hops?, battery?}.
+---@return table[]
+function orion.mesh.nodes() end
+--- The channels in use: {index, name}.
+---@return table[]
+function orion.mesh.channels() end
+--- Sends 1..233 bytes of UTF-8. opts: {to = num or "!1b2c3d4e", channel = 0, ack = false}.
+---@param text string
+---@param opts? table
+---@return integer|nil id, string? reason
+function orion.mesh.send(text, opts) end
+--- The oldest event, or nil: {type = "text"|"ack"|"node", ...}.
+---@return table|nil
+function orion.mesh.receive() end
+--- Events dropped because the 8-event queue was full.
+---@return integer
+function orion.mesh.lost() end
+--- Where the node's GPS says we are, or nil (radio off, no fix). Call it
+--- every frame while needed: it keeps ORION polling the node every 30 s.
+---@return table|nil {lat, lon, alt?, source, age, sats?, hdop?}
+function orion.mesh.position() end
+--- Leave the radio on when the app closes.
+function orion.mesh.keep_on() end
+
+-- ========================================================================
+--  looper: four-track loop station (API 0.4.0)
+-- ========================================================================
+orion.looper = {}
+--- Takes the microphone ("internal" or "headset") and seconds of memory per track.
+---@param source? string
+---@param seconds? integer
+---@return boolean|nil ok, string? reason
+function orion.looper.open(source, seconds) end
+function orion.looper.close() end
+--- Records on an empty track, overdubs on one with sound (tracks 1..4).
+---@param track integer
+---@return boolean|nil ok, string? reason
+function orion.looper.record(track) end
+--- Ends the take; the first one closes the loop.
+function orion.looper.stop_record() end
+---@param on boolean
+function orion.looper.play(on) end
+---@param track integer
+---@param volume integer 0..100
+function orion.looper.volume(track, volume) end
+---@param track integer
+---@param muted boolean
+function orion.looper.mute(track, muted) end
+--- Takes back the last take.
+---@return boolean|nil ok, string? reason
+function orion.looper.undo() end
+--- Clears a track, or all of them without an argument.
+---@param track? integer
+function orion.looper.clear(track) end
+--- Delay between what is heard and what the microphone takes, in ms.
+---@param ms number
+function orion.looper.latency(ms) end
+--- The state, written into t if given (pass the same table every frame).
+---@param t? table
+---@return table
+function orion.looper.status(t) end
 
 -- ========================================================================
 --  mem: large memory blocks

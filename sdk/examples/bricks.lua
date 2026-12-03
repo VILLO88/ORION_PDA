@@ -1,6 +1,8 @@
 -- bricks.lua: a brick breaker with a title screen, high scores and three
 -- difficulty levels.
 -- category: games
+-- name: Bricks
+-- description: Brick breaker, three levels
 --
 -- Keys: arrows move, ENTER launches the ball, ESC goes back to the title.
 --

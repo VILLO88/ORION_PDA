@@ -22,6 +22,8 @@
 const char *emu_radice = "./card";
 static char dati_nome[32] = "app";
 
+const char *orion_fs_dati(void) { return dati_nome; }
+
 void orion_fs_set_dati(const char *nome)
 {
     snprintf(dati_nome, sizeof dati_nome, "%s", (nome != NULL) ? nome : "app");
@@ -92,6 +94,24 @@ static int fs_read(orion_file_t *h, void *b, int n)
 static int fs_write(orion_file_t *h, const void *b, int n)
 {
     return ((h != NULL) && (h->f != NULL)) ? (int)fwrite(b, 1, (size_t)n, h->f) : -1;
+}
+static orion_result_t fs_seek(orion_file_t *h, uint32_t pos)
+{
+    if ((h == NULL) || (h->f == NULL)) return ORION_ERR_ARG;
+#ifdef _WIN32
+    return (_fseeki64(h->f, (long long)pos, SEEK_SET) == 0) ? ORION_OK : ORION_ERR_FILE;
+#else
+    return (fseeko(h->f, (off_t)pos, SEEK_SET) == 0) ? ORION_OK : ORION_ERR_FILE;
+#endif
+}
+static uint32_t fs_tell(orion_file_t *h)
+{
+    if ((h == NULL) || (h->f == NULL)) return 0U;
+#ifdef _WIN32
+    return (uint32_t)_ftelli64(h->f);
+#else
+    return (uint32_t)ftello(h->f);
+#endif
 }
 static orion_result_t fs_close(orion_file_t *h)
 {
@@ -211,6 +231,7 @@ const orion_fs_t ORION_FS = {
     .list = fs_list, .make_dir = fs_make_dir,
     .read_all = fs_read_all, .write_all = fs_write_all,
     .free_space = fs_free_space,
+    .seek = fs_seek, .tell = fs_tell,
 };
 
 

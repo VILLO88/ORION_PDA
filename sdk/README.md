@@ -67,6 +67,15 @@ limits matter more than the list of functions.
 | `tools/` | `image.py` and `sound.py` to convert pictures and sounds, `lualint` to find misspelled names |
 | `editor/` | definitions for VS Code's Lua extension |
 
+## Publishing your app
+
+The Orion Companion has an App Store: sign in with GitHub, choose your app's
+`.lua` (its data folder comes along), try it in the built-in emulator, add
+screenshots and send it for review. Once a moderator approves it, everyone can
+install it on ORION, rate it and comment on it. The guide is
+[APP_STORE.md](https://github.com/VILLO88/ORION_PDA/blob/main/companion/APP_STORE.md)
+in the Companion.
+
 ## Commands
 
 ```

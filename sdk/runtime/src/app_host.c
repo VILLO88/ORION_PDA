@@ -9,6 +9,7 @@
 #include "audio_sfx.h"
 #include "app_power.h"
 #include "orion_api.h"
+#include "orion_looper.h"
 #include "sistema.h"
 #include "sharp_ls032.h"
 #include "usb_cdc.h"
@@ -144,6 +145,8 @@ static void chiudi(const char *perche)
   /* Stop short sounds before freeing memory: the DMA interrupt reads
      their samples from the app reserve. */
   audio_sfx_reset();
+  /* the looper too: its mixer reads the tracks from the app's memory */
+  orion_looper_reset();
 
   /* Switch off J4 too, or a radio left on by the app drains the battery. */
   if (orion_api()->serial != NULL) orion_api()->serial->close();
@@ -151,6 +154,8 @@ static void chiudi(const char *perche)
   if (orion_api()->gpio   != NULL) orion_api()->gpio->close();
   /* Give the Bluetooth data channel back to the Companion. */
   if (orion_api()->ble    != NULL) orion_api()->ble->close();
+  /* Stop the app's mesh queue, and switch the radio off if the app did. */
+  if (orion_api()->mesh   != NULL) orion_api()->mesh->close();
 
   /* Free the app's memory here, whatever the app did. */
   orion_mem_reset();

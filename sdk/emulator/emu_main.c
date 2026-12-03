@@ -12,6 +12,7 @@
  */
 #include <SDL.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 #include "emu_lcd.h"
@@ -126,6 +127,73 @@ static uint8_t da_testo(const char *t)
     }
 }
 
+/* ==========================================================================
+ *  A key script, to try an app without a person
+ * ==========================================================================
+ *     ORION_TASTI='w1500;t:roma;DOWN;ENTER;w500;shot;QUIT' ./orion-emu app.lua
+ * Items split by ';': wN waits N ms, t:text types it (accents included),
+ * a key name (ESC ENTER UP DOWN LEFT RIGHT BACK DEL SEARCH MENU SAVE),
+ * shot saves the screen as shotNN.pgm (ORION_SHOTS=prefix to choose where),
+ * QUIT closes. With SDL_VIDEODRIVER=dummy no window opens.
+ */
+static char    *copione, *passo;
+static const char *da_battere;          /* t:text still to type, one per step */
+static uint32_t copione_attesa;
+static bool     copione_esci;
+
+static void foto(void)
+{
+    static int  n = 0;
+    char        p[600];
+    const char *pre = getenv("ORION_SHOTS");
+    FILE       *f;
+
+    snprintf(p, sizeof p, "%sshot%02d.pgm", pre ? pre : "", n++);
+    f = fopen(p, "wb");
+    if (f == NULL) return;
+    fprintf(f, "P5\n%d %d\n255\n", EMU_W, EMU_H);
+    for (int y = 0; y < EMU_H; y++)
+        for (int x = 0; x < EMU_W; x++) { unsigned char v = emu_fb[y][x] ? 0u : 255u; fwrite(&v, 1, 1, f); }
+    fclose(f);
+    printf("emu: %s\n", p);
+}
+
+static void copione_passo(void)
+{
+    static const struct { const char *nome; uint8_t k; } TASTI[] = {
+        { "ESC", KEY_ESC }, { "ENTER", KEY_ENTER }, { "UP", KEY_UP }, { "DOWN", KEY_DOWN },
+        { "LEFT", KEY_LEFT }, { "RIGHT", KEY_RIGHT }, { "BACK", KEY_BACK }, { "DEL", KEY_DEL },
+        { "SEARCH", KEY_SEARCH }, { "MENU", KEY_MENU }, { "SAVE", KEY_SAVE },
+    };
+    char *v, *fine;
+
+    if (SDL_GetTicks() < copione_attesa) return;
+    /* one character per step, as a person types: the key queue of the
+       device holds a few events, and a whole word at once would overflow it */
+    if ((da_battere != NULL) && (*da_battere != '\0'))
+    {
+        const uint8_t b = (uint8_t)*da_battere;
+        const uint8_t k = da_testo(da_battere);
+        if (k) { emu_accoda(k, true); emu_accoda(k, false); }
+        da_battere += (b < 0x80) ? 1 : (b < 0xE0) ? 2 : 3;
+        copione_attesa = SDL_GetTicks() + 60u;
+        return;
+    }
+    if (passo == NULL) return;
+    fine = strchr(passo, ';');
+    if (fine) *fine = '\0';
+    v = passo;
+    passo = fine ? fine + 1 : NULL;
+    copione_attesa = SDL_GetTicks() + 150u;   /* nobody types faster */
+
+    if (v[0] == 'w') { copione_attesa = SDL_GetTicks() + (uint32_t)atoi(v + 1); return; }
+    if (strncmp(v, "t:", 2) == 0) { da_battere = v + 2; return; }
+    if (strcmp(v, "shot") == 0) { foto(); return; }
+    if (strcmp(v, "QUIT") == 0) { copione_esci = true; return; }
+    for (size_t i = 0; i < sizeof TASTI / sizeof TASTI[0]; i++)
+        if (strcmp(v, TASTI[i].nome) == 0) { emu_accoda(TASTI[i].k, true); emu_accoda(TASTI[i].k, false); }
+}
+
 static void premi_in_attesa(uint8_t c)
 {
     emesso[in_attesa] = c;
@@ -237,7 +305,7 @@ int main(int argc, char **argv)
     printf("\n  ORION emulator\n"
            "  card \"%s\"   app \"%s\"\n\n"
            "  same code as the device: gfx  input  fs  pref  ui  mem  sys  Lua\n"
-           "  audio: WAV and short sounds only (no MP3, Bluetooth, microphone)\n\n"
+           "  audio: WAV and short sounds, microphone of the PC (no MP3, Bluetooth, recording to file)\n\n"
            "  Nothing here has deadlines. On the device a full frame takes ~75 ms\n"
            "  and the main loop has real ones (audio, recorder, panel): an app\n"
            "  that is smooth here can break the audio there. The window title\n"
@@ -311,6 +379,14 @@ int main(int argc, char **argv)
                     emu_accoda(code, (e.type == SDL_KEYDOWN));
             }
         }
+
+        if (copione == NULL && getenv("ORION_TASTI") != NULL)
+        {
+            copione = strdup(getenv("ORION_TASTI"));
+            passo = copione;
+        }
+        copione_passo();
+        if (copione_esci) vivo = false;
 
         /* same as the device: app_host_update() runs the app or a dialog */
         app_host_update();

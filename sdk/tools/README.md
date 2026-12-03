@@ -3,6 +3,7 @@
 | tool | what it does |
 |---|---|
 | `image.py` | converts a PNG, JPG or other picture to `.obm`, with dithering. Needs ffmpeg |
+| `icon.py` | makes the launcher icon of an app: any picture to `icon.pbm`, 48x48, 1 bit (`--check` verifies one, `--preview` shows it). Needs ffmpeg |
 | `obm_view.py` | turns an `.obm` back into a PNG, to check it |
 | `obm_panel.py` | converts an `.obm` to the panel layout and back |
 | `sound.py` | converts an audio file to a 48 kHz WAV for `sfx_load`, or synthesizes a simple effect |

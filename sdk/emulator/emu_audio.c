@@ -20,9 +20,16 @@
  *
  * Without an audio device (or with ORION_AUDIO=0) every call answers
  * "not found".
+ *
+ * The microphone is the PC's (SDL capture), for listen()/read()/level()
+ * and the looper; rec_file() is not emulated. ORION_MIC=0 switches it off.
+ * On macOS the terminal needs the microphone permission, or SDL hears
+ * silence. The PC's two devices have two clocks, so a long loop drifts by
+ * a little: on the board input and output share one oscillator.
  */
 #include "orion_api.h"
 #include "orion_fs.h"
+#include "orion_looper.h"
 #include <SDL.h>
 #include <math.h>
 #include <stdio.h>
@@ -56,6 +63,8 @@ static struct { int id; size_t pos; int vol; bool attiva; } voce[SFX_VOCI];
 
 static float volume = 0.2239f;         /* -13 dB */
 
+static int16_t loop_mix[2 * 4096];
+
 static void callback(void *ud, Uint8 *flusso, int byte)
 {
     int16_t *out = (int16_t *)flusso;
@@ -64,6 +73,13 @@ static void callback(void *ud, Uint8 *flusso, int byte)
     int v;
 
     (void)ud;
+    /* the looper first, on silence: it is added below like the effects,
+       before the volume, as on the device */
+    if (n <= 4096u)
+    {
+        memset(loop_mix, 0, n * 4u);
+        orion_looper_mix(loop_mix, (uint32_t)n);
+    }
     for (i = 0; i < n; i++)
     {
         float l = 0.0f, r = 0.0f;
@@ -96,6 +112,8 @@ static void callback(void *ud, Uint8 *flusso, int byte)
                 if (++voce[v].pos >= s->frames) voce[v].attiva = false;
             }
         }
+
+        if (n <= 4096u) { l += (float)loop_mix[i * 2u]; r += (float)loop_mix[i * 2u + 1u]; }
 
         /* saturates like the device mixer */
         l *= volume; r *= volume;
@@ -389,11 +407,116 @@ static orion_result_t mi_stop(void)                 { return ORION_OK; }
 static bool           mi_recording(void)            { return false; }
 static int            mi_seconds(void)              { return 0; }
 static orion_result_t mi_gain(int g)                { (void)g; return ORION_OK; }
-static orion_result_t mi_listen(orion_mic_src_t s, int hz) { (void)s; (void)hz; return ORION_ERR_NOT_FOUND; }
-static orion_result_t mi_listen_stop(void)          { return ORION_OK; }
-static int            mi_rate(void)                 { return 0; }
-static int            mi_level(void)                { return -1; }
-static int            mi_read(int16_t *b, int n)    { (void)b; (void)n; return 0; }
+/* ------------------------------------------------------- microphone -- */
+/* The PC's microphone at 48 kHz mono. listen() decimates it into a ring
+   like the device's (2048 samples, the new ones dropped when full); the
+   looper gets every sample. */
+static SDL_AudioDeviceID cap = 0;
+static int      cap_div = 1, cap_rate = 0, cap_level = 0;
+static bool     cap_listen = false, cap_looper = false;
+static int16_t  cap_ring[2048];
+static volatile unsigned cap_w = 0, cap_r = 0;
+static int32_t  cap_acc = 0;
+static int      cap_k = 0;
+
+static void cap_cb(void *ud, Uint8 *flusso, int byte)
+{
+    const int16_t *p = (const int16_t *)flusso;
+    const int n = byte / 2;
+    int pk = 0;
+
+    (void)ud;
+    for (int i = 0; i < n; i++)
+    {
+        const int a = (p[i] < 0) ? -p[i] : p[i];
+        if (a > pk) pk = a;
+        if (cap_listen)
+        {
+            cap_acc += p[i];
+            if (++cap_k >= cap_div)
+            {
+                if (cap_w - cap_r < 2048u) cap_ring[cap_w++ % 2048u] = (int16_t)(cap_acc / cap_div);
+                cap_acc = 0; cap_k = 0;
+            }
+        }
+    }
+    cap_level = (pk * 1000) / 32768;
+    if (cap_looper) orion_looper_input(p, (uint32_t)n);
+}
+
+static bool cap_apri(void)
+{
+    SDL_AudioSpec voluto, avuto;
+    const char *e = getenv("ORION_MIC");
+
+    if (cap != 0) return true;
+    if ((e != NULL) && (e[0] == '0')) return false;
+    if (!apri()) return false;
+    SDL_zero(voluto);
+    voluto.freq = OUT_RATE; voluto.format = AUDIO_S16SYS;
+    voluto.channels = 1;    voluto.samples = 512; voluto.callback = cap_cb;
+    cap = SDL_OpenAudioDevice(NULL, 1, &voluto, &avuto, 0);
+    if (cap == 0)
+    {
+        fprintf(stderr, "microphone: %s\n", SDL_GetError());
+        return false;
+    }
+    SDL_PauseAudioDevice(cap, 0);
+    return true;
+}
+
+static void cap_chiudi(void)
+{
+    if (cap_listen || cap_looper || cap == 0) return;
+    SDL_CloseAudioDevice(cap);
+    cap = 0;
+}
+
+static orion_result_t mi_listen(orion_mic_src_t s, int hz)
+{
+    (void)s;                          /* one microphone on a PC */
+    if ((hz <= 0) || ((OUT_RATE % hz) != 0)) return ORION_ERR_ARG;
+    if (!cap_apri()) return ORION_ERR_NOT_FOUND;
+    if (cap != 0) SDL_LockAudioDevice(cap);
+    cap_div = OUT_RATE / hz; cap_rate = hz;
+    cap_w = cap_r = 0; cap_acc = 0; cap_k = 0;
+    cap_listen = true;
+    SDL_UnlockAudioDevice(cap);
+    return ORION_OK;
+}
+static orion_result_t mi_listen_stop(void)
+{
+    cap_listen = false; cap_rate = 0;
+    cap_chiudi();
+    return ORION_OK;
+}
+static int mi_rate(void)  { return cap_listen ? cap_rate : 0; }
+static int mi_level(void) { return cap_listen ? cap_level : -1; }
+static int mi_read(int16_t *b, int n)
+{
+    int k = 0;
+    while ((k < n) && (cap_r != cap_w)) b[k++] = cap_ring[cap_r++ % 2048u];
+    return k;
+}
+
+/* ----------------------------------------------------------- looper -- */
+bool looper_hw_start(orion_mic_src_t src)
+{
+    const bool nuovo = (cap == 0);
+
+    (void)src;
+    if (!cap_apri()) return false;
+    /* a device just opened pulls a burst of buffers to fill itself: let it
+       settle, or the output counter jumps ahead of the microphone */
+    if (nuovo) SDL_Delay(400);
+    cap_looper = true;
+    return true;
+}
+void looper_hw_stop(void)  { cap_looper = false; cap_chiudi(); }
+int  looper_hw_output(void) { return 0; }      /* the PC's speakers count as headphones */
+/* the mixer runs in the output callback, under the output device's lock */
+void looper_hw_lock(void)   { if (dev != 0) SDL_LockAudioDevice(dev); }
+void looper_hw_unlock(void) { if (dev != 0) SDL_UnlockAudioDevice(dev); }
 
 const orion_mic_t ORION_MIC = {
     .rec_file = mi_rec, .rec_stop = mi_stop, .is_recording = mi_recording,

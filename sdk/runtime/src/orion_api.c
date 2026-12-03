@@ -10,6 +10,7 @@
 #include "app_power.h"
 #include "orion_mem.h"
 #include "orion_fs.h"
+#include "orion_looper.h"
 #include "app_host.h"
 #include "sharp_ls032.h"
 #include "bitmap_font.h"
@@ -536,6 +537,226 @@ static void sys_log(const char *fmt, ...)
   for (uint8_t i = 0U; i < 8U; i++) usb_cdc_task();
 }
 
+/* ==========================================================================
+ *  Alarms (0.4.0)
+ * ==========================================================================
+ * One file for every app, /apps/alarms.tsv, one line per alarm:
+ *
+ *   2026-11-28 09:30<TAB>todo<TAB>t12<TAB>Call the plumber
+ *
+ * The firmware reads it next to the calendar to choose the next reminder
+ * (sveglia.c). Text and not something smarter: a person can read it, and a
+ * line that does not parse is skipped instead of breaking the rest. Every
+ * change rewrites it through a temporary file, dropping what is past.
+ */
+#define ALARM_FILE   "shared/apps/alarms.tsv"
+#define ALARM_TMP    "shared/apps/alarms.tmp"
+#define ALARM_MAX    32
+#define ALARM_LINE   128
+
+typedef struct { orion_file_t *f; char buf[128]; int n, p; } alarm_rdr_t;
+
+static bool alarm_riga(alarm_rdr_t *r, char *out, int max)
+{
+  int  k = 0;
+  bool letto = false;
+
+  for (;;)
+  {
+    char c;
+
+    if (r->p >= r->n)
+    {
+      r->n = (r->f != NULL) ? ORION_FS.read(r->f, r->buf, (int)sizeof r->buf) : 0;
+      r->p = 0;
+      if (r->n <= 0) break;
+    }
+    c = r->buf[r->p++];
+    letto = true;
+    if (c == '\n') break;
+    if ((c != '\r') && (k < max - 1)) out[k++] = c;
+  }
+  out[k] = '\0';
+  return letto;
+}
+
+/* Days since 1/1/2000, for comparing; the algorithm of the civil calendar
+   (Howard Hinnant's days_from_civil), shifted to 2000. */
+static int32_t alarm_giorni(int y, int m, int d)
+{
+  int32_t  era, yoe, doy, doe;
+
+  y  -= (m <= 2) ? 1 : 0;
+  era = y / 400;
+  yoe = y - era * 400;
+  doy = (153 * (m + ((m > 2) ? -3 : 9)) + 2) / 5 + d - 1;
+  doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+  return era * 146097 + doe - 730425;   /* 730425 = days to 1/1/2000 */
+}
+
+static bool alarm_data_ok(int y, int mo, int d, int h, int mi)
+{
+  static const uint8_t mesi[12] = { 31, 29, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31 };
+
+  if ((y < 2000) || (y > 2099) || (mo < 1) || (mo > 12)) return false;
+  if ((d < 1) || (d > mesi[mo - 1]))                     return false;
+  if ((mo == 2) && (d == 29) && ((y % 4) != 0))           return false;
+  return (h >= 0) && (h < 24) && (mi >= 0) && (mi < 60);
+}
+
+static int32_t alarm_minuti(int y, int mo, int d, int h, int mi)
+{
+  return alarm_giorni(y, mo, d) * 1440 + h * 60 + mi;
+}
+
+static int32_t alarm_adesso(void)
+{
+  rk817_time_t t;
+
+  if (!rk817_rtc_cached(&t)) return 0;
+  return alarm_minuti((int)t.anno, (int)t.mese, (int)t.giorno, (int)t.ora, (int)t.minuto);
+}
+
+/* One line split in place: the fields point into `riga`. */
+typedef struct { int y, mo, d, h, mi; const char *app, *id, *titolo; } alarm_campi_t;
+
+static bool alarm_dividi(char *riga, alarm_campi_t *c)
+{
+  char *t1, *t2, *t3;
+
+  if (sscanf(riga, "%d-%d-%d %d:%d", &c->y, &c->mo, &c->d, &c->h, &c->mi) != 5) return false;
+  if (!alarm_data_ok(c->y, c->mo, c->d, c->h, c->mi)) return false;
+  t1 = strchr(riga, '\t');      if (t1 == NULL) return false;
+  t2 = strchr(t1 + 1, '\t');    if (t2 == NULL) return false;
+  t3 = strchr(t2 + 1, '\t');
+  *t2 = '\0';
+  if (t3 != NULL) *t3 = '\0';
+  c->app    = t1 + 1;
+  c->id     = t2 + 1;
+  c->titolo = (t3 != NULL) ? t3 + 1 : "";
+  return true;
+}
+
+/* A copy without tabs or line ends, which would break the file. */
+static void alarm_pulito(char *dst, const char *src, unsigned n)
+{
+  unsigned k = 0U;
+
+  if (src == NULL) src = "";
+  while ((*src != '\0') && (k + 1U < n))
+  {
+    const char c = *src++;
+    dst[k++] = ((c == '\t') || (c == '\n') || (c == '\r')) ? ' ' : c;
+  }
+  dst[k] = '\0';
+}
+
+/* Rewrites the file without what is past and without this app's `via`
+   (NULL with tutte: all of this app's), then adds `nuova` if given. */
+static orion_result_t alarm_riscrivi(const char *via, bool tutte, const char *nuova)
+{
+  const char   *app = orion_fs_dati();
+  const int32_t ora = alarm_adesso();
+  alarm_rdr_t   r;
+  orion_file_t *w;
+  char          riga[ALARM_LINE], copia[ALARM_LINE];
+  int           mie = 0;
+  bool          ok  = true;
+
+  memset(&r, 0, sizeof r);
+  r.f = ORION_FS.open(ALARM_FILE, ORION_READ);       /* may not exist yet */
+  w   = ORION_FS.open(ALARM_TMP, ORION_WRITE);
+  if (w == NULL) { if (r.f != NULL) (void)ORION_FS.close(r.f); return ORION_ERR_FILE; }
+
+  while (alarm_riga(&r, riga, (int)sizeof riga))
+  {
+    alarm_campi_t c;
+
+    memcpy(copia, riga, sizeof copia);
+    if (!alarm_dividi(riga, &c)) continue;
+    if (alarm_minuti(c.y, c.mo, c.d, c.h, c.mi) < ora) continue;
+    if (strcmp(c.app, app) == 0)
+    {
+      if (tutte || ((via != NULL) && (strcmp(c.id, via) == 0))) continue;
+      mie++;
+    }
+    {
+      const int n = (int)strlen(copia);
+      ok = ok && (ORION_FS.write(w, copia, n) == n) && (ORION_FS.write(w, "\n", 1) == 1);
+    }
+  }
+  if (r.f != NULL) (void)ORION_FS.close(r.f);
+
+  if ((nuova != NULL) && ok)
+  {
+    if (mie >= ALARM_MAX) { (void)ORION_FS.close(w); (void)ORION_FS.remove(ALARM_TMP); return ORION_ERR_NO_SPACE; }
+    {
+      const int n = (int)strlen(nuova);
+      ok = (ORION_FS.write(w, nuova, n) == n);
+    }
+  }
+  if ((ORION_FS.close(w) != ORION_OK) || !ok) { (void)ORION_FS.remove(ALARM_TMP); return ORION_ERR_FILE; }
+
+  /* rename refuses an existing destination on the board */
+  if (ORION_FS.exists(ALARM_FILE)) (void)ORION_FS.remove(ALARM_FILE);
+  if (ORION_FS.rename(ALARM_TMP, ALARM_FILE) != ORION_OK) return ORION_ERR_FILE;
+  orion_alarms_changed();
+  return ORION_OK;
+}
+
+static orion_result_t sys_alarm_set(const char *id, int y, int mo, int d,
+                                    int h, int mi, const char *title)
+{
+  char via[32], tit[48], riga[ALARM_LINE];
+
+  if ((id == NULL) || (id[0] == '\0') || (strlen(id) >= sizeof via)) return ORION_ERR_ARG;
+  if (!alarm_data_ok(y, mo, d, h, mi))                                return ORION_ERR_ARG;
+  if (alarm_minuti(y, mo, d, h, mi) <= alarm_adesso())                return ORION_ERR_ARG;
+
+  alarm_pulito(via, id, sizeof via);
+  alarm_pulito(tit, title, sizeof tit);
+  (void)snprintf(riga, sizeof riga, "%04d-%02d-%02d %02d:%02d\t%s\t%s\t%s\n",
+                 y, mo, d, h, mi, orion_fs_dati(), via, tit);
+  return alarm_riscrivi(via, false, riga);
+}
+
+static orion_result_t sys_alarm_clear(const char *id)
+{
+  char via[32];
+
+  if (id == NULL) return alarm_riscrivi(NULL, true, NULL);
+  alarm_pulito(via, id, sizeof via);
+  return alarm_riscrivi(via, false, NULL);
+}
+
+static bool sys_alarm_get(int i, orion_alarm_t *out)
+{
+  const char   *app = orion_fs_dati();
+  const int32_t ora = alarm_adesso();
+  alarm_rdr_t   r;
+  char          riga[ALARM_LINE];
+  bool          trovato = false;
+
+  if ((out == NULL) || (i < 0)) return false;
+  memset(&r, 0, sizeof r);
+  r.f = ORION_FS.open(ALARM_FILE, ORION_READ);
+  if (r.f == NULL) return false;
+  while (!trovato && alarm_riga(&r, riga, (int)sizeof riga))
+  {
+    alarm_campi_t c;
+
+    if (!alarm_dividi(riga, &c) || (strcmp(c.app, app) != 0)) continue;
+    if (alarm_minuti(c.y, c.mo, c.d, c.h, c.mi) < ora) continue;
+    if (i-- > 0) continue;
+    alarm_pulito(out->id, c.id, sizeof out->id);
+    alarm_pulito(out->title, c.titolo, sizeof out->title);
+    out->year = c.y; out->month = c.mo; out->day = c.d; out->hour = c.h; out->minute = c.mi;
+    trovato = true;
+  }
+  (void)ORION_FS.close(r.f);
+  return trovato;
+}
+
 static const orion_sys_t SYS = {
   .ms           = sys_ms,
   .date_time    = sys_date_time,
@@ -550,6 +771,9 @@ static const orion_sys_t SYS = {
   .log          = sys_log,
   .set_fps      = sys_set_fps,
   .fps          = sys_fps,
+  .alarm_set    = sys_alarm_set,
+  .alarm_clear  = sys_alarm_clear,
+  .alarm_get    = sys_alarm_get,
 };
 
 /* ==========================================================================
@@ -567,6 +791,7 @@ extern const orion_serial_t ORION_SERIAL; /* orion_serial.c / emu_serial.c */
 extern const orion_gpio_t   ORION_GPIO;   /* orion_j4.c / emu_j4.c */
 extern const orion_i2c_t    ORION_I2C;    /* orion_j4.c / emu_j4.c */
 extern const orion_ble_t    ORION_BLE;    /* orion_ble.c / emu_ble.c */
+extern const orion_mesh_t   ORION_MESH;   /* orion_mesh.c / emu_mesh.c */
 
 static const orion_api_t API = {
   .version = ORION_API_VERSION,
@@ -584,6 +809,8 @@ static const orion_api_t API = {
   .gpio    = &ORION_GPIO,
   .i2c     = &ORION_I2C,
   .ble     = &ORION_BLE,
+  .mesh    = &ORION_MESH,
+  .looper  = &ORION_LOOPER,
 };
 
 const orion_api_t *orion_api(void) { return &API; }

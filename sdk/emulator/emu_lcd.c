@@ -241,6 +241,24 @@ void sharp_lcd_blit_1bpp(int x, int y, const uint8_t *px, const uint8_t *mask,
 }
 
 /* the pattern is anchored to the screen, as in the driver */
+/* Like fill_pattern, but only adds black (the firmware's veil behind a
+   dialog, grafica.c). */
+void sharp_lcd_vela_pattern(int x, int y, int w, int h, const uint8_t pat[8])
+{
+    if ((pat == NULL) || (w <= 0) || (h <= 0)) return;
+    for (int ly = y; ly < (y + h); ly++)
+    {
+        if ((ly < 0) || (ly >= EMU_H)) continue;
+        const uint8_t riga = pat[(unsigned)ly & 7u];
+        for (int lx = x; lx < (x + w); lx++)
+        {
+            if ((lx < 0) || (lx >= EMU_W)) continue;
+            if ((riga & (uint8_t)(0x80u >> ((unsigned)lx & 7u))) == 0u) emu_fb[ly][lx] = 1u;
+        }
+    }
+    emu_da_ridisegnare = true;
+}
+
 void sharp_lcd_fill_pattern(int x, int y, int w, int h, const uint8_t pat[8])
 {
     if ((pat == NULL) || (w <= 0) || (h <= 0)) return;

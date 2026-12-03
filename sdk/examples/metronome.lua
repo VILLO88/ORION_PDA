@@ -1,5 +1,7 @@
 -- metronome.lua: a pyramid metronome.
 -- category: music
+-- name: Metronome
+-- description: Pyramid metronome
 --
 -- Keys: UP/DOWN change the tempo by 1, RIGHT/LEFT by 10, ENTER starts and
 -- stops, ESC quits. The click needs the sound library in /sounds on the card;

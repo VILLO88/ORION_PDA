@@ -28,6 +28,7 @@ void     sharp_lcd_draw_string_font(uint16_t x, uint16_t y, const char *s,
                                     uint8_t color, uint8_t scale,
                                     const bitmap_font_t *font);
 void     sharp_lcd_fill_pattern(int x, int y, int w, int h, const uint8_t pat[8]);
+void     sharp_lcd_vela_pattern(int x, int y, int w, int h, const uint8_t pat[8]);
 void     sharp_lcd_draw_char_font(uint16_t x, uint16_t y, char c, uint8_t color,
                                   uint8_t scale, const bitmap_font_t *font);
 uint16_t sharp_lcd_text_width(const char *s, uint8_t scale);

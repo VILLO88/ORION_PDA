@@ -20,7 +20,7 @@
 #include <stdbool.h>
 #include <stddef.h>
 
-#define ORION_API_VERSION   0x000200u    /* 0.2.0 added gpio, i2c and ble */
+#define ORION_API_VERSION   0x000400u    /* 0.4.0 alarms, looper; 0.3.0 mesh; 0.2.0 gpio, i2c and ble */
 
 #define ORION_SCREEN_W     536
 #define ORION_SCREEN_H     336
@@ -189,6 +189,14 @@ typedef struct {
 
     /** Free bytes on the card: check before writing something large. */
     int64_t (*free_space)(void);
+
+    /* since 0.3.0: check `version` before using them */
+    /** Moves the read/write position to `pos` bytes from the start.
+     *  @return ORION_OK, ORION_ERR_ARG on a closed handle,
+     *          ORION_ERR_FILE if the card refuses. */
+    orion_result_t (*seek)(orion_file_t *f, uint32_t pos);
+    /** The current position, or 0 on a closed handle. */
+    uint32_t       (*tell)(orion_file_t *f);
 } orion_fs_t;
 
 /* ==========================================================================
@@ -258,6 +266,13 @@ typedef struct {
 /* ==========================================================================
  *  System
  * ========================================================================== */
+/** An alarm of an app (since 0.4.0). Local time, like the clock. */
+typedef struct {
+    char id[32];           /**< the app's name for it                    */
+    int  year, month, day, hour, minute;
+    char title[48];        /**< what the alarm screen shows              */
+} orion_alarm_t;
+
 typedef struct {
     uint32_t (*ms)(void);              /* since power-on                     */
     void     (*date_time)(int *anno, int *mese, int *giorno,
@@ -296,6 +311,25 @@ typedef struct {
 
     /** How many times a second update() actually runs. */
     int  (*fps)(void);
+
+    /* since 0.4.0: check `version` before using them */
+    /**
+     * @brief Programs an alarm: at that minute the device rings and shows
+     *        `title`, as for a calendar reminder, also when switched off.
+     * @param id names the alarm inside this app; the same id again moves
+     *        it. At most 31 bytes, and 32 alarms per app.
+     * @return ORION_OK; ORION_ERR_ARG for a date that does not exist or is
+     *         not in the future; ORION_ERR_NO_SPACE with 32 alarms already;
+     *         ORION_ERR_FILE if the card refuses.
+     */
+    orion_result_t (*alarm_set)(const char *id, int year, int month, int day,
+                                int hour, int minute, const char *title);
+    /** Removes an alarm of this app; NULL removes all of them.
+     *  @return ORION_OK, also when there was nothing to remove. */
+    orion_result_t (*alarm_clear)(const char *id);
+    /** This app's alarms, `i` from 0 up; false at the end. Those already
+     *  rung or past are not listed. */
+    bool (*alarm_get)(int i, orion_alarm_t *out);
 } orion_sys_t;
 
 /* ==========================================================================
@@ -526,6 +560,190 @@ typedef struct {
 } orion_ble_t;
 
 /* ==========================================================================
+ *  LoRa radio (Meshtastic)
+ * ==========================================================================
+ * On boards with a RAK4630 module running the official Meshtastic firmware.
+ * The radio belongs to the system: a service is the node's only client, and
+ * an app uses the radio through it. present() is false on units without the
+ * module.
+ *
+ * An app receives only what arrives while it uses the radio: the queue
+ * opens at the first call of on(), send() or receive() and closes with the
+ * app. Texts are UTF-8 as the node delivers them. The queue holds 8 events;
+ * when it is full the newest is dropped and lost() counts it.
+ * Leaving the app switches the radio off only if on() switched it on.
+ */
+#define ORION_MESH_TEXT_MAX  233          /* bytes of UTF-8 per message      */
+#define ORION_MESH_BROADCAST 0xFFFFFFFFu  /* `to` for a channel message      */
+
+typedef enum {
+    ORION_MESH_OFF = 0,
+    ORION_MESH_CONNECTING,                /* powered, reading the node's setup */
+    ORION_MESH_READY,
+    ORION_MESH_NO_ANSWER                  /* powered, the node does not answer */
+} orion_mesh_state_t;
+
+typedef struct {
+    uint32_t num;
+    char     long_name[40];               /* UTF-8                          */
+    char     short_name[8];
+    float    snr;                         /* dB, valid if snr_ok            */
+    bool     snr_ok;
+    uint32_t last_heard;                  /* UTC seconds, 0 = unknown       */
+    int      hops;                        /* -1 = unknown                   */
+    int      battery;                     /* 0..100, 101 = powered, -1 = unknown */
+} orion_mesh_node_t;
+
+typedef enum {
+    ORION_MESH_EV_TEXT = 1,               /* a message for us or a channel  */
+    ORION_MESH_EV_ACK,                    /* news about a message we sent   */
+    ORION_MESH_EV_NODE                    /* a node was heard or updated    */
+} orion_mesh_ev_type_t;
+
+typedef enum {
+    ORION_MESH_SENT = 0,                  /* handed to the node             */
+    ORION_MESH_RELAYED,                   /* a neighbour repeated it        */
+    ORION_MESH_DELIVERED,                 /* the recipient confirmed        */
+    ORION_MESH_FAILED
+} orion_mesh_delivery_t;
+
+typedef struct {
+    int      type;                        /* orion_mesh_ev_type_t           */
+    uint32_t from, to;                    /* TEXT; NODE: `from` is the node */
+    uint32_t id;                          /* TEXT and ACK                   */
+    int      channel;
+    int      delivery;                    /* ACK: orion_mesh_delivery_t     */
+    float    snr;
+    bool     snr_ok;
+    char     text[ORION_MESH_TEXT_MAX + 1];   /* TEXT, UTF-8              */
+} orion_mesh_event_t;
+
+/** Where the node's GPS says we are (the GPS is wired to the RAK, ORION
+ *  asks the node). */
+typedef struct {
+    int32_t  lat_e7, lon_e7;              /* 1e-7 degrees                   */
+    int32_t  alt;                         /* metres, valid if alt_ok        */
+    bool     alt_ok;
+    int      source;                      /* 1 fixed, 2 GPS, 3 external, 0 unknown */
+    uint32_t age_s;                       /* seconds since ORION read it    */
+    int      sats;                        /* -1 = unknown                   */
+    int      hdop_x100;                   /* -1 = unknown                   */
+    int32_t  fix_age_s;                   /* seconds since the GPS fix, on the
+                                             node's clock; -1 = unknown. The
+                                             node keeps its last position
+                                             across reboots: this says if it
+                                             is still where we are */
+} orion_mesh_position_t;
+
+typedef struct {
+    bool           (*present)(void);
+    int            (*state)(void);        /* orion_mesh_state_t             */
+    /** Switches the radio on if it is off. BLOCKS about 3 s while the node
+     *  boots. @return ORION_ERR_NOT_FOUND without the module. */
+    orion_result_t (*on)(void);
+    /** Our own node. @return false until the node has said who it is. */
+    bool           (*me)(orion_mesh_node_t *out);
+    int            (*node_count)(void);
+    bool           (*node)(int i, orion_mesh_node_t *out);
+    /** Name of channel `i` (0..7), or NULL if the channel is not in use. */
+    const char    *(*channel)(int i);
+    /** Sends `n` bytes of UTF-8 to a node, or to ORION_MESH_BROADCAST on
+     *  `channel`. `ack` asks the recipient to confirm (direct messages).
+     *  @return ORION_OK and the packet id in `*id`;
+     *          ORION_ERR_ARG empty or over ORION_MESH_TEXT_MAX,
+     *          ORION_ERR_BUSY less than 2 s after the last text,
+     *          ORION_ERR_NOT_FOUND radio not ready,
+     *          ORION_ERR_FILE the node did not take it. */
+    orion_result_t (*send)(const char *utf8, int n, uint32_t to, int channel,
+                           bool ack, uint32_t *id);
+    /** The oldest event. @return false if none. */
+    bool           (*receive)(orion_mesh_event_t *out);
+    int            (*lost)(void);
+    /** Called by the system when the app closes. */
+    void           (*close)(void);
+    /** Our position from the node's GPS. Calling it keeps ORION asking the
+     *  node every 30 s, for 2 s after the last call: call it every frame
+     *  while you need it. @return false with the radio off or no fix yet. */
+    bool           (*position)(orion_mesh_position_t *out);
+    /** Leave the radio on when the app closes. Without it, a radio the app
+     *  switched on with on() is shut down at close, which takes ~15 s (the
+     *  node saves to flash first). A radio the user switched on is never
+     *  touched either way. */
+    void           (*keep_on)(void);
+} orion_mesh_t;
+
+/* ==========================================================================
+ *  Looper (since 0.4.0)
+ * ==========================================================================
+ * A loop station: four tracks recorded from a microphone, played in a loop
+ * together. The first track recorded sets the length of the loop; the
+ * others last that long or a whole multiple of it. Recording on a track
+ * that has content adds to it (overdub). The engine runs in the firmware,
+ * at 48 kHz mono 16 bit, with the tracks in the large memory: Lua only
+ * sends commands and draws.
+ */
+#define ORION_LOOP_TRACKS  4
+#define ORION_LOOP_WAVE    32
+
+typedef enum {
+    ORION_LOOP_EMPTY = 0,
+    ORION_LOOP_RECORDING,      /* first take, not playing yet            */
+    ORION_LOOP_PLAYING,
+    ORION_LOOP_OVERDUB         /* playing, and what comes in is added    */
+} orion_loop_state_t;
+
+typedef struct {
+    int     state;             /* orion_loop_state_t                     */
+    int     length;            /* frames, 0 when empty                   */
+    int     volume;            /* 0..100                                 */
+    bool    muted;
+    int     level;             /* 0..1000, peak of what it is playing    */
+    uint8_t wave[ORION_LOOP_WAVE];   /* envelope over its length, 0..255 */
+} orion_loop_track_t;
+
+typedef struct {
+    bool    open;
+    bool    playing;
+    int     rate;              /* 48000                                  */
+    int     master;            /* frames of the loop, 0 before the first */
+    int     position;          /* frames into the loop                   */
+    int     elapsed;           /* frames since the loop's first start, for
+                                  tracks two or four loops long          */
+    int     recording;         /* track being recorded, -1 none          */
+    int     recorded;          /* frames of the take so far              */
+    int     max_frames;        /* longest a track can be                 */
+    int     input_level;       /* 0..1000                                */
+    int     output;            /* 0 headphones, 1 speaker, 2 Bluetooth   */
+    int     latency;           /* frames of compensation                 */
+    orion_loop_track_t track[ORION_LOOP_TRACKS];
+} orion_loop_status_t;
+
+typedef struct {
+    /** Takes the microphone and the output, and `seconds` per track of
+     *  large memory (x5: four tracks and the undo copy).
+     *  @return ORION_OK, ORION_ERR_MEMORY, ORION_ERR_BUSY (the microphone
+     *          or the audio is in use). */
+    orion_result_t (*open)(orion_mic_src_t src, int seconds);
+    void (*close)(void);
+    /** Starts a take on `track`: a recording on an empty track, an overdub
+     *  on one with content. Starts the loop if it was stopped. */
+    orion_result_t (*record)(int track);
+    /** Ends the take. The first one sets the length of the loop. */
+    void (*stop_record)(void);
+    /** Plays or stops the loop; playing restarts from its beginning. */
+    void (*play)(bool on);
+    void (*volume)(int track, int volume);       /* 0..100 */
+    void (*mute)(int track, bool muted);
+    /** Takes back the last take: an overdub is undone, a recording
+     *  cleared. @return ORION_ERR_NOT_FOUND with nothing to undo. */
+    orion_result_t (*undo)(void);
+    void (*clear)(int track);                    /* -1: all */
+    /** Frames between what is heard and what the microphone takes. */
+    void (*latency)(int frames);
+    void (*status)(orion_loop_status_t *out);
+} orion_looper_t;
+
+/* ==========================================================================
  *  The vtable
  * ========================================================================== */
 typedef struct {
@@ -545,6 +763,10 @@ typedef struct {
     const orion_gpio_t   *gpio;     /* NULL without J4 */
     const orion_i2c_t    *i2c;      /* NULL without J4 */
     const orion_ble_t    *ble;      /* NULL without the module */
+    /* since 0.3.0 */
+    const orion_mesh_t   *mesh;     /* present() says if the module is fitted */
+    /* since 0.4.0 */
+    const orion_looper_t *looper;
 } orion_api_t;
 
 /* ==========================================================================

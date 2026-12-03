@@ -1,6 +1,8 @@
 -- invaders.lua: five rows of invaders march and come down, four bunkers
 -- crumble, a saucer crosses the top, and the march speeds up as they fall.
 -- category: games
+-- name: Invaders
+-- description: Shoot the invaders
 --
 -- The code and the pictures are original, drawn on a 10x8 grid below.
 --
