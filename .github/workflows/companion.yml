@@ -50,17 +50,20 @@ jobs:
           cache: npm
           cache-dependency-path: companion/package-lock.json
       - run: npm ci
-      - name: ffmpeg + ffprobe (osxexperts, static arm64)
+      - name: ffmpeg + ffprobe (static arm64, 7.1)
         run: |
           dest=src/main/resources/ffmpeg/darwin-arm64
           mkdir -p "$dest"
-          # osxexperts answers 429 (too many requests) to GitHub's runners now
-          # and then (3/12/2026, twice in a row): retry, with a pause, rather
-          # than fail the whole release on it.
+          # From the build-deps-ffmpeg-macos release of this repo: the exact
+          # osxexperts 7.1 builds the Companion has shipped since May 2026.
+          # osxexperts.net itself answered 429 to the runners, then 404 for
+          # these files (3/12/2026), so it is only the fallback now.
+          rel=https://github.com/VILLO88/ORION_PDA/releases/download/build-deps-ffmpeg-macos
           get() { curl -fsSL --retry 6 --retry-delay 30 --retry-all-errors -o "$1" "$2"; }
-          get ffmpeg.zip  https://www.osxexperts.net/ffmpeg71arm.zip
-          sleep 10
-          get ffprobe.zip https://www.osxexperts.net/ffprobe71arm.zip
+          get ffmpeg.zip  "$rel/ffmpeg71arm.zip"  || get ffmpeg.zip  https://www.osxexperts.net/ffmpeg71arm.zip
+          get ffprobe.zip "$rel/ffprobe71arm.zip" || get ffprobe.zip https://www.osxexperts.net/ffprobe71arm.zip
+          echo "e9c465f81960dcf61435b5ecdf2f692285cb57ea311672896b1898ee7d1c8c28  ffmpeg.zip"  | shasum -a 256 -c
+          echo "a13f5e3376f65b843c10e191761cd035f336adae242d6aead6de61891117556f  ffprobe.zip" | shasum -a 256 -c
           unzip -o -q ffmpeg.zip  -d "$dest"
           unzip -o -q ffprobe.zip -d "$dest"
           rm -rf "$dest/__MACOSX"
