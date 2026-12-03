@@ -89,11 +89,18 @@ const DevicePage = () => {
               No Orion device connected.
             </p>
             <p className="mt-2 text-xs text-zinc-500 dark:text-zinc-400">
-              Connect the PDA V3 via USB in MSC mode. The app looks for a{" "}
+              Connect ORION with a USB cable and turn on Settings &gt; USB
+              MODE. The app recognises ORION by a{" "}
               <code className="rounded bg-zinc-100 px-1 dark:bg-zinc-800">
                 .orion-device
               </code>{" "}
-              file in the root of every mounted USB volume.
+              file in the root of its microSD card.
+            </p>
+            <p className="mt-2 text-xs text-zinc-500 dark:text-zinc-400">
+              ORION writes that file by itself whenever it mounts a card. With
+              a new card, start ORION once with the card inserted before USB
+              mode. The card must be FAT32: format cards larger than 32 GB as
+              FAT32 first.
             </p>
           </div>
         </div>

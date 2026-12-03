@@ -1,6 +1,30 @@
 # Changelog
 
 
+## [0.13.2] — 3 dicembre 2026
+
+**L'aggiornamento del firmware dalla Companion ora parte da solo, anche su
+macOS 15.** La Companion scrive il file `DFU` sulla microSD ed espelle ORION;
+e' l'espulsione a farlo entrare in DFU. Su macOS l'espulsione veniva
+rifiutata ("DFU trigger written. Waiting..." per sempre) se nello stesso
+momento la Companion stava leggendo la card. Ora: durante l'espulsione la
+Companion smette di controllare `.orion-device`; fino a 6 tentativi in ~15 s
+(`diskutil unmountDisk` + `diskutil eject` del disco); l'espulsione conta
+come riuscita quando il disco e' sparito davvero; l'ultimo tentativo, solo
+per l'aggiornamento, forza lo smontaggio (il file `DFU` e' gia' scritto e
+sincronizzato). Se macOS rifiuta comunque, la pagina Firmware lo dice e
+chiede di espellere ORION dal Finder. Il pulsante Eject non forza mai.
+Provato il 3/12/2026 da firmware V3 0.12 a V3 0.13 senza toccare ORION.
+
+⚠️ **Firmware.** Serve un firmware V3 **0.11 o successivo**: e' da li' che
+ORION legge il file `DFU`, scrive `.orion-device` (nome `ORION-xxxx` dal chip)
+e `<versione>.fwver` da solo. Con un firmware piu' vecchio si entra in DFU a
+mano da Settings > FIRMWARE UPDATE, e la Companion carica il firmware.
+
+**Pagina Dispositivo**: senza ORION spiega di attivare USB MODE e che il file
+`.orion-device` lo scrive ORION da se'.
+
+
 ## [0.13.1] — 25 novembre 2026
 
 **macOS: la 0.13.0 scaricata da GitHub risultava "danneggiata".** Non era il

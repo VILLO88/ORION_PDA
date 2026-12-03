@@ -6,7 +6,7 @@
  * "ORION_DEVICE". Niente dipendenze native (drivelist & co. evitabili).
  */
 
-import { readdir, readFile, stat } from "node:fs/promises";
+import { access, readdir, readFile, stat } from "node:fs/promises";
 import { spawn } from "node:child_process";
 import { basename, join } from "node:path";
 import { platform } from "node:os";
@@ -115,6 +115,19 @@ const WATCH_INTERVAL_MS = 2000;
 
 let watchTimer: NodeJS.Timeout | null = null;
 let lastSignature = "";
+/* While an eject is in progress the watcher does not touch the volumes:
+   its readFile of `.orion-device` every 2 s can land exactly when macOS
+   tries to unmount, and the unmount is refused (3/12/2026, the firmware
+   update stuck on "DFU trigger written"). */
+let watchPausedUntil = 0;
+
+export function pauseDeviceWatch(ms: number): void {
+  watchPausedUntil = Math.max(watchPausedUntil, Date.now() + ms);
+}
+
+export function resumeDeviceWatch(): void {
+  watchPausedUntil = 0;
+}
 
 function devicesSignature(devices: DeviceInfo[]): string {
   return devices
@@ -128,6 +141,7 @@ export type DeviceWatchEmit = (devices: DeviceInfo[]) => void;
 export function startDeviceWatch(emit: DeviceWatchEmit): void {
   if (watchTimer) return;
   const tick = async (): Promise<void> => {
+    if (Date.now() < watchPausedUntil) return;
     try {
       const { devices } = await listOrionDevices();
       const sig = devicesSignature(devices);
@@ -173,6 +187,69 @@ function runCmd(
   });
 }
 
+const sleep = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms));
+
+async function exists(p: string): Promise<boolean> {
+  try {
+    await access(p);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/** The whole disk behind a mount point ("disk4"), read from `diskutil info`
+ *  while it is still mounted: once unmounted, the path no longer leads to it. */
+async function wholeDiskOf(mp: string): Promise<string | null> {
+  const r = await runCmd("diskutil", ["info", mp]);
+  if (r.code !== 0) return null;
+  const m = /Part of Whole:\s*(disk\d+)/.exec(r.stdout);
+  return m ? m[1] : null;
+}
+
+/** macOS: unmount AND eject, because ORION leaves USB mode (and, with the
+ *  DFU file on the card, enters DFU) only on the SCSI eject that follows the
+ *  unmount. A plain `diskutil eject <path>` is tried once and was seen
+ *  refused on macOS 15 while something read the card a moment earlier;
+ *  `unmountDisk` + `eject diskN` went through at once. So: several tries
+ *  over ~15 s, and success is judged by the disk being GONE, not by the exit
+ *  codes (a forced unmount was seen to report failure and work).
+ *  `force`: the last try unmounts by force. Only for the DFU trigger, whose
+ *  file is already written and synced: from the Eject button it could lose
+ *  another program's unsaved writes. */
+async function ejectDarwin(mp: string, force: boolean): Promise<DeviceEjectResponse> {
+  const disk = await wholeDiskOf(mp);
+  const TRIES = 6;
+  let last = "";
+
+  for (let i = 0; i < TRIES; i++) {
+    const forcing = force && i === TRIES - 1;
+    if (await exists(mp)) {
+      const u = disk
+        ? await runCmd("diskutil", forcing ? ["unmountDisk", "force", disk] : ["unmountDisk", disk])
+        : await runCmd("diskutil", forcing ? ["unmount", "force", mp] : ["unmount", mp]);
+      if (u.code !== 0) last = u.stderr.trim() || u.stdout.trim();
+    }
+    if (!(await exists(mp))) {
+      if (!disk) return { ok: true, message: "unmounted" };
+      const e = await runCmd("diskutil", ["eject", disk]);
+      if (e.code === 0) return { ok: true, message: e.stdout.trim() };
+      /* "Failed to find disk": the device has already gone, which is the
+         goal (ORION left USB mode, or is rebooting into DFU). */
+      if ((await runCmd("diskutil", ["info", disk])).code !== 0) {
+        return { ok: true, message: "ejected" };
+      }
+      last = e.stderr.trim() || e.stdout.trim();
+    }
+    await sleep(2500);
+  }
+  return {
+    ok: false,
+    message: `macOS refused to eject the volume (${last || "busy"}). ` +
+      "Close the programs using it, or eject ORION from the Finder.",
+  };
+}
+
 export async function ejectDevice(
   req: DeviceEjectRequest,
 ): Promise<DeviceEjectResponse> {
@@ -181,12 +258,12 @@ export async function ejectDevice(
 
   const plat = platform();
   if (plat === "darwin") {
-    // diskutil eject smonta + alimenta off l'unità rimovibile.
-    const r = await runCmd("diskutil", ["eject", mp]);
-    return {
-      ok: r.code === 0,
-      message: r.code === 0 ? r.stdout.trim() : (r.stderr.trim() || r.stdout.trim()),
-    };
+    pauseDeviceWatch(30_000);
+    try {
+      return await ejectDarwin(mp, req.force === true);
+    } finally {
+      resumeDeviceWatch();
+    }
   }
 
   if (plat === "linux") {

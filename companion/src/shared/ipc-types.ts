@@ -70,6 +70,9 @@ export interface DeviceListResponse {
 
 export interface DeviceEjectRequest {
   mountPath: string;
+  /** macOS: the last try unmounts by force. Only for the DFU trigger, whose
+   *  file is already synced; never from the Eject button. */
+  force?: boolean;
 }
 
 export interface DeviceEjectResponse {

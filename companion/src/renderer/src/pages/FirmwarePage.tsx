@@ -221,10 +221,13 @@ const FirmwarePage: FC = () => {
 
         // ---- Step 2: aspetta che appaia il bootloader ------------------
         setPhase("waiting-dfu");
+        /* Without the eject ORION never sees the trigger, and waiting in
+           silence looked like a hang: say what to do instead. */
         setStatusMessage(
           trig.ejected
             ? "Volume ejected. Waiting for Orion to enter DFU mode…"
-            : "DFU trigger written. Waiting for Orion to enter DFU mode…",
+            : `${trig.message ?? "The volume was not ejected."} ` +
+              "Eject ORION from the Finder (or Explorer) now: it will then enter DFU mode by itself.",
         );
 
         const start = Date.now();

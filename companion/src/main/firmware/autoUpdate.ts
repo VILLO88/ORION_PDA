@@ -47,7 +47,7 @@ import type {
   FirmwareSdVersionResponse,
   FirmwareUpdateState,
 } from "../../shared/ipc-types";
-import { ejectDevice } from "../ipc/device";
+import { ejectDevice, pauseDeviceWatch } from "../ipc/device";
 
 const FIRMWARE_BASE_URL = "https://orionpda.org/companion/firmware/";
 const MANIFEST_URL = `${FIRMWARE_BASE_URL}manifest.json`;
@@ -448,6 +448,8 @@ export async function triggerDfu(
   req: FirmwareDfuTriggerRequest,
 ): Promise<FirmwareDfuTriggerResponse> {
   const triggerPath = join(req.mountPath, DFU_TRIGGER_FILENAME);
+  /* No reads of the card from here to the eject: see pauseDeviceWatch(). */
+  pauseDeviceWatch(30_000);
   try {
     await writeFile(triggerPath, "", "utf8");
   } catch (e) {
@@ -469,7 +471,7 @@ export async function triggerDfu(
   }
 
   // Now eject the volume so the firmware re-acquires the SD bus.
-  const ejectRes = await ejectDevice({ mountPath: req.mountPath });
+  const ejectRes = await ejectDevice({ mountPath: req.mountPath, force: true });
   return {
     ok: true,
     ejected: ejectRes.ok,
