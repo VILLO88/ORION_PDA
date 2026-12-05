@@ -71,7 +71,7 @@ interface ProviderProps {
 /** Natural version compare. Handles `1.2.3` as well as alphanumeric
  *  tags like `01beta` < `02beta`. Embedded numbers sort by value, not
  *  lexically. */
-function compareVersions(a: string, b: string): number {
+export function compareVersions(a: string, b: string): number {
   return a.localeCompare(b, undefined, { numeric: true, sensitivity: "base" });
 }
 

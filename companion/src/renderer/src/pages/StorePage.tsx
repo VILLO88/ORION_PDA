@@ -36,6 +36,7 @@ import {
 import { useDevices } from "@/lib/DeviceContext";
 import { useActivity } from "@/lib/ActivityContext";
 import { api, isElectron } from "@/lib/api";
+import { useFirmwareUpdate, compareVersions } from "@/lib/FirmwareUpdateContext";
 import { markdownInHtml } from "@/lib/markdown";
 import EmulatorWindow from "@/components/EmulatorWindow";
 import { useBle } from "@/lib/useBle";
@@ -56,7 +57,7 @@ import {
   type StoreShotFile,
 } from "@shared/ipc-types";
 
-type Tab = "browse" | "installed" | "mine" | "moderation";
+type Tab = "browse" | "system" | "installed" | "mine" | "moderation";
 type Via = "usb" | "ble" | null;
 const kb = (n: number) => (n < 1024 ? `${n} B` : `${(n / 1024).toFixed(n < 10240 ? 1 : 0)} kB`);
 
@@ -428,6 +429,7 @@ const StorePage = () => {
 
   const tabs: { k: Tab; label: string }[] = [
     { k: "browse", label: "Browse" },
+    { k: "system", label: "System apps" },
     { k: "installed", label: "Installed" },
     { k: "mine", label: "My apps" },
     ...(account?.admin ? [{ k: "moderation" as Tab, label: "Moderation" }] : []),
@@ -495,6 +497,8 @@ const StorePage = () => {
         <AppPage slug={open} ctx={ctx} onBack={() => setOpen(null)} />
       ) : tab === "browse" ? (
         <Browse ctx={ctx} />
+      ) : tab === "system" ? (
+        <Browse ctx={ctx} system />
       ) : tab === "installed" ? (
         <Installed ctx={ctx} installed={installed} onRefresh={refreshInstalled} />
       ) : tab === "mine" ? (
@@ -527,7 +531,15 @@ interface Ctx {
 //  Browse
 // ---------------------------------------------------------------------------
 
-const Browse = ({ ctx }: { ctx: Ctx }) => {
+/** `system`: the section of the system apps of ORION (Music, Recorder,
+ *  Ebook, Calendar, Video, Mesh, GPS). Since firmware V3 0.30 they are Lua
+ *  scripts on the card, not part of the firmware: a new card has none, and
+ *  this is where they come from. Votes, comments and pages as any app. */
+const Browse = ({ ctx, system = false }: { ctx: Ctx; system?: boolean }) => {
+  /* The system apps need firmware V3 0.30 (API 0.8.0): on an older one the
+     same apps are still in the firmware, and these would not run. */
+  const { deviceVersion } = useFirmwareUpdate();
+  const fwVecchio = system && !!deviceVersion && compareVersions(deviceVersion, "V3 0.30") < 0;
   const [q, setQ] = useState("");
   const [category, setCategory] = useState("");
   const [sort, setSort] = useState<"popular" | "rating" | "new">("popular");
@@ -537,13 +549,13 @@ const Browse = ({ ctx }: { ctx: Ctx }) => {
   const load = useCallback(async () => {
     setErr("");
     try {
-      const r = await api.store.list({ q: q.trim() || undefined, category: category || undefined, sort });
+      const r = await api.store.list({ q: q.trim() || undefined, category: category || undefined, sort, system });
       setApps(r.apps);
     } catch (e) {
       setErr((e as Error).message);
       setApps([]);
     }
-  }, [q, category, sort]);
+  }, [q, category, sort, system]);
 
   useEffect(() => {
     const t = setTimeout(() => void load(), q ? 300 : 0);
@@ -575,13 +587,48 @@ const Browse = ({ ctx }: { ctx: Ctx }) => {
         </button>
       </div>
 
+      {system && (
+        <div className="ui-card flex flex-wrap items-center justify-between gap-3 px-4 py-3 text-sm text-zinc-700 dark:text-zinc-200">
+          <p className="min-w-[240px] flex-1">
+            The apps that come with ORION: Music, Recorder, Ebook, Calendar, Video, Mesh and GPS. They live on the microSD,
+            so a new card has none: install them here. Note and Settings are in the firmware and always there.
+            {fwVecchio && (
+              <span className="mt-1 block text-amber-700 dark:text-amber-300">
+                Your ORION has firmware {deviceVersion}, where these apps are still built in. They need V3 0.30 or
+                later: update the firmware first (Firmware page).
+              </span>
+            )}
+          </p>
+          {apps && apps.length > 0 && (() => {
+            const daFare = apps.filter((a) => {
+              const inst = ctx.installedVersion(a.slug);
+              return !inst || (inst.version && a.version && inst.version !== a.version);
+            });
+            return (
+              <button
+                type="button"
+                className="btn-accent"
+                disabled={ctx.busy || !ctx.device || daFare.length === 0 || fwVecchio}
+                title={!ctx.device ? "Connect ORION first" : fwVecchio ? "Update the firmware to V3 0.30 first" : undefined}
+                onClick={async () => {
+                  /* one after the other: each install refreshes what is on the card */
+                  for (const a of daFare) await ctx.install(a.slug);
+                }}
+              >
+                <Download className="h-3.5 w-3.5" />
+                {daFare.length === 0 ? "All installed" : `Install all (${daFare.length})`}
+              </button>
+            );
+          })()}
+        </div>
+      )}
       {err && <p className="text-sm text-red-600 dark:text-red-400">{err}</p>}
       {apps === null ? (
         <p className="text-sm text-zinc-500">Loading…</p>
       ) : apps.length === 0 && !err ? (
         <div className="ui-card p-10 text-center text-sm text-zinc-500 dark:text-zinc-400">
           <Package className="mx-auto mb-2 h-8 w-8 text-zinc-400" />
-          No apps here yet. Wrote one? Publish it from <b>My apps</b>.
+          {system ? "The system apps are not in the store yet." : <>No apps here yet. Wrote one? Publish it from <b>My apps</b>.</>}
         </div>
       ) : (
         <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
@@ -809,6 +856,17 @@ const AppPage = ({ slug, ctx, onBack }: { slug: string; ctx: Ctx; onBack: () => 
             >
               {a.hidden ? <Eye className="h-3.5 w-3.5" /> : <EyeOff className="h-3.5 w-3.5" />}
               {a.hidden ? "Show again" : "Hide from the store"}
+            </button>
+            <button
+              type="button"
+              className="btn-ghost"
+              onClick={() => ctx.run(async () => {
+                await api.store.setSystem(a.slug, !a.system);
+                await load();
+              })}
+            >
+              <ShieldCheck className="h-3.5 w-3.5" />
+              {a.system ? "Not a system app" : "Mark as system app"}
             </button>
           </div>
         )}

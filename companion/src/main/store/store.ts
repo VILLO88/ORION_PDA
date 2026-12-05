@@ -62,6 +62,7 @@ export function list(req: StoreListRequest): Promise<{ apps: StoreApp[] }> {
   if (req.q) q.set("q", req.q);
   if (req.category) q.set("category", req.category);
   if (req.sort) q.set("sort", req.sort);
+  if (req.system) q.set("system", "1");
   return call("GET", `/v1/apps?${q}`);
 }
 
@@ -562,6 +563,9 @@ export async function decide(req: StoreDecideRequest): Promise<void> {
 }
 export async function setHidden(slug: string, hidden: boolean): Promise<void> {
   await call("POST", `/v1/admin/apps/${enc(slug)}`, { body: { hidden } });
+}
+export async function setSystem(slug: string, system: boolean): Promise<void> {
+  await call("POST", `/v1/admin/apps/${enc(slug)}`, { body: { system } });
 }
 export async function hideReview(id: number): Promise<void> {
   await call("POST", `/v1/admin/reviews/${id}`, { body: { hidden: true } });

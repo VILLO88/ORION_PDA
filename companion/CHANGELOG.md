@@ -1,6 +1,28 @@
 # Changelog
 
 
+## [0.14.0] — 5 dicembre 2026
+
+**Nello store c'e' una sezione nuova, System apps.** Dal firmware V3 0.30
+Musica, Registratore, Ebook, Calendario, Video, Mesh e GPS non sono piu'
+dentro il firmware: sono app Lua che stanno sulla microSD, come tutte le
+altre. Nel firmware restano Note, Settings e il menu del tasto MENU.
+Il vantaggio e' che si aggiornano dallo store senza rifare il firmware, e
+chi vuole puo' aprirle e modificarle (il sorgente e' nella SDK).
+
+Il rovescio: una card nuova, o una card su cui non sono mai state
+installate, non le ha. In **Store › System apps** c'e' **Install all**, che
+le mette tutte in un colpo. Si possono votare e commentare come le altre.
+
+Con un firmware piu' vecchio della V3 0.30 la sezione lo dice e Install all
+resta spento: su quei firmware le stesse app sono ancora dentro, e queste
+non partirebbero (chiedono l'API 0.8.0).
+
+**Pagina Firmware.** Un aggiornamento che porta alla V3 0.30 lo dice prima
+di cominciare, e alla fine ricorda di passare da System apps. I tuoi file
+(musica, registrazioni, note, libri) non vengono toccati.
+
+
 ## [0.13.3] — 3 dicembre 2026
 
 **Le app nello store hanno l'icona.** E' la stessa che il launcher di ORION

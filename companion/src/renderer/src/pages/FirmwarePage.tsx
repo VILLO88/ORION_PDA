@@ -18,7 +18,7 @@ import {
 } from "lucide-react";
 import { api } from "@/lib/api";
 import { useDevices } from "@/lib/DeviceContext";
-import { useFirmwareUpdate } from "@/lib/FirmwareUpdateContext";
+import { useFirmwareUpdate, compareVersions } from "@/lib/FirmwareUpdateContext";
 import { useActivity } from "@/lib/ActivityContext";
 import type {
   DfuDevice,
@@ -100,6 +100,31 @@ const ConfirmModal: FC<{
     </div>
   </div>
 );
+
+/** From V3 0.30 the system apps (Music, Recorder, Ebook, Calendar, Video,
+ *  Mesh, GPS) are Lua scripts on the microSD, not part of the firmware: an
+ *  update from an older version leaves the home with Note only until they
+ *  are installed. Said before the update and after it, not discovered on
+ *  the device. */
+const SYSTEM_APPS_FROM = "V3 0.30";
+const SystemAppsNotice = ({ after }: { after?: boolean }) => (
+  <div className="rounded-md border border-amber-300 bg-amber-50 px-3 py-2 text-xs text-amber-900 dark:border-amber-700 dark:bg-amber-950 dark:text-amber-200">
+    {after ? (
+      <>
+        <b>Now install the system apps.</b> Music, Recorder, Ebook, Calendar, Video, Mesh and GPS live on the
+        microSD since {SYSTEM_APPS_FROM}: open <b>Store &rsaquo; System apps</b> and press <b>Install all</b>.
+      </>
+    ) : (
+      <>
+        <b>This update moves the system apps to the microSD.</b> Music, Recorder, Ebook, Calendar, Video, Mesh and
+        GPS become apps you install from <b>Store &rsaquo; System apps</b> (one click: <b>Install all</b>). Note and
+        Settings stay in the firmware. Your files (music, recordings, notes, books) are not touched.
+      </>
+    )}
+  </div>
+);
+const crossesSystemApps = (from: string | null | undefined, to: string | null | undefined) =>
+  !!to && compareVersions(to, SYSTEM_APPS_FROM) >= 0 && (!from || compareVersions(from, SYSTEM_APPS_FROM) < 0);
 
 const FirmwarePage: FC = () => {
   const { devices } = useDevices();
@@ -425,6 +450,7 @@ const FirmwarePage: FC = () => {
                 </p>
               </div>
             </div>
+            {crossesSystemApps(null, latest?.version) && <SystemAppsNotice />}
 
             <div className="flex items-center gap-2">
               <button
@@ -472,6 +498,7 @@ const FirmwarePage: FC = () => {
                 </p>
               </div>
             </div>
+            {crossesSystemApps(deviceVersion, latest?.version) && <SystemAppsNotice />}
 
             <div className="flex items-center gap-2">
               <button
@@ -513,6 +540,8 @@ const FirmwarePage: FC = () => {
               {phase === "error" && <AlertTriangle className="h-3.5 w-3.5 text-red-500" />}
               <span>{statusMessage || result?.message}</span>
             </div>
+
+            {phase === "done" && crossesSystemApps(deviceVersion, latest?.version) && <SystemAppsNotice after />}
 
             {(phase === "flashing" || progress) && (
               <div>

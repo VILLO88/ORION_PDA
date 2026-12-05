@@ -288,6 +288,7 @@ const api: OrionAPI = {
     queue: () => ipcRenderer.invoke("store:queue"),
     decide: (req) => ipcRenderer.invoke("store:decide", req),
     setHidden: (slug, hidden) => ipcRenderer.invoke("store:setHidden", slug, hidden),
+    setSystem: (slug, system) => ipcRenderer.invoke("store:setSystem", slug, system),
     hideReview: (id) => ipcRenderer.invoke("store:hideReview", id),
     reports: () => ipcRenderer.invoke("store:reports"),
     resolveReport: (id) => ipcRenderer.invoke("store:resolveReport", id),

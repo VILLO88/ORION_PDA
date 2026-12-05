@@ -1168,6 +1168,8 @@ export interface OrionAPI {
     queue: () => Promise<{ queue: StoreQueueItem[] }>;
     decide: (req: StoreDecideRequest) => Promise<void>;
     setHidden: (slug: string, hidden: boolean) => Promise<void>;
+    /** Moderators: mark an app as a system app of ORION, or not. */
+    setSystem: (slug: string, system: boolean) => Promise<void>;
     hideReview: (reviewId: number) => Promise<void>;
     reports: () => Promise<{ reports: StoreReport[] }>;
     resolveReport: (reportId: number) => Promise<void>;
@@ -1375,6 +1377,9 @@ export interface StoreListRequest {
   q?: string;
   category?: string;
   sort?: "popular" | "rating" | "new";
+  /** true: only the system apps of ORION (their own section); otherwise
+   *  the server leaves them out. */
+  system?: boolean;
 }
 
 export interface StoreApp {
@@ -1398,6 +1403,8 @@ export interface StoreApp {
   /** The launcher icon: base64 of the 288 bytes of data/icon.pbm (48x48,
    *  1 bit, 1 = black, rows of 6 bytes), or null. */
   icon: string | null;
+  /** A system app of ORION (Music, Recorder…), shown in its own section. */
+  system: boolean;
 }
 
 export interface StoreAppDetail extends StoreApp {

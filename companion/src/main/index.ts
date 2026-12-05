@@ -573,6 +573,7 @@ app.whenReady().then(() => {
   ipcMain.handle("store:queue", () => store.queue());
   ipcMain.handle("store:decide", (_e, req: StoreDecideRequest) => store.decide(req));
   ipcMain.handle("store:setHidden", (_e, slug: string, hidden: boolean) => store.setHidden(slug, hidden));
+  ipcMain.handle("store:setSystem", (_e, slug: string, system: boolean) => store.setSystem(slug, system));
   ipcMain.handle("store:hideReview", (_e, id: number) => store.hideReview(id));
   ipcMain.handle("store:reports", () => store.reports());
   ipcMain.handle("store:resolveReport", (_e, id: number) => store.resolveReport(id));
