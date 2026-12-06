@@ -8,6 +8,8 @@
  */
 #include "emu_lcd.h"
 #include "bitmap_font.h"
+#include "rk817_rtc.h"
+#include "batteria.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -285,3 +287,38 @@ uint16_t sharp_lcd_height(void) { return EMU_H; }
 
 /* the device redraws its UI here; the emulator has none */
 void ui_forza_ridisegno(void) { }
+
+bool sharp_lcd_busy(void) { return false; }
+
+/* A plain version of the firmware's bar: black band of 30 px, date and
+   time on the left, battery on the right. The icons (jack, Bluetooth,
+   input) are the firmware's. */
+static int barra_minuto = -1;
+
+void ui_barra_stato_disegna(void)
+{
+    rk817_time_t t;
+    char s[24];
+
+    sharp_lcd_fill_rect(0, 0, EMU_W, 30, SHARP_COLOR_BLACK);
+    if (rk817_rtc_cached(&t))
+    {
+        snprintf(s, sizeof s, "%02u/%02u  %02u:%02u", t.giorno, t.mese, t.ora, t.minuto);
+        sharp_lcd_draw_string_font(8, 8, s, SHARP_COLOR_WHITE, 2, &font_6x12);
+        barra_minuto = t.minuto;
+    }
+    snprintf(s, sizeof s, "%u%%", (unsigned)batteria_soc());
+    sharp_lcd_draw_string_font((uint16_t)(EMU_W - 8 - 12 * (int)strlen(s)), 8, s,
+                               SHARP_COLOR_WHITE, 2, &font_6x12);
+}
+
+void ui_barra_stato_servizio(void)
+{
+    rk817_time_t t;
+
+    if (rk817_rtc_cached(&t) && (t.minuto != barra_minuto))
+    {
+        ui_barra_stato_disegna();
+        (void)sharp_lcd_refresh_async();
+    }
+}

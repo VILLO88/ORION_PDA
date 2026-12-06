@@ -19,6 +19,7 @@
 #include "rk817_rtc.h"
 #include "usb_cdc.h"
 #include "version.h"
+#include "ui.h"
 #include <stdarg.h>
 #include <stdio.h>
 #include <string.h>
@@ -331,9 +332,13 @@ static void gfx_bitmap_draw(int x, int y, const orion_bitmap_t *bb)
 /* Drawing counts as activity for the screen timeout (not for power-off
    by keys). Done here and not in the driver, which the status bar clock
    also calls every second. */
+/* The status bar is drawn back over whatever the app put in its rows just
+   before every frame leaves: the app clears and draws the whole screen
+   without knowing about it, and the bar stays whole. */
 static bool gfx_present(void)
 {
   app_power_attivita_muta();
+  if (app_host_barra() && !sharp_lcd_busy()) ui_barra_stato_disegna();
   return sharp_lcd_refresh_async();
 }
 
@@ -342,8 +347,53 @@ static bool gfx_present_area(int x, int y, int w, int h)
   /* Return the result: false means the previous transfer is still
      running and nothing was sent. */
   app_power_attivita_muta();
+  if (app_host_barra() && !sharp_lcd_busy()) ui_barra_stato_disegna();
   return sharp_lcd_refresh_area((uint16_t)x, (uint16_t)y,
                                 (uint16_t)w, (uint16_t)h);
+}
+
+/* A picture from memory (since 0.5.0). Clipped once here; the driver then
+   works a row at a time with mask and byte fixed along the row. One driver
+   call per row because ink and opaque need a row the driver can take as
+   is: 1 = white in its convention. */
+static void gfx_blit(int x, int y, int w, int h, const uint8_t *data, size_t len,
+                     int mode)
+{
+  static const uint8_t nero[(ORION_SCREEN_W + 7) / 8 + 1] = { 0 };
+  uint8_t riga[(ORION_SCREEN_W + 7) / 8 + 1];
+  const int passo = (w + 7) / 8;
+  int sx0, sy0, sx1, sy1, r;
+
+  if ((data == NULL) || (w <= 0) || (h <= 0) || (w > ORION_SCREEN_W)) return;
+  if (len < ((size_t)passo * (size_t)h)) return;
+
+  sx0 = (x < clip_x) ? (clip_x - x) : 0;
+  sy0 = (y < clip_y) ? (clip_y - y) : 0;
+  sx1 = ((x + w) > (clip_x + clip_w)) ? (clip_x + clip_w - x) : w;
+  sy1 = ((y + h) > (clip_y + clip_h)) ? (clip_y + clip_h - y) : h;
+  if ((sx0 >= sx1) || (sy0 >= sy1)) return;
+
+  if (mode == ORION_BLIT_PANEL)
+  {
+    sharp_lcd_blit_1bpp(x, y, data, NULL, passo, sx0, sy0, sx1, sy1);
+    return;
+  }
+  for (r = sy0; r < sy1; r++)
+  {
+    const uint8_t *src = data + ((size_t)r * (size_t)passo);
+
+    if (mode == ORION_BLIT_OPAQUE)
+    {
+      int i;
+      for (i = 0; i < passo; i++) riga[i] = (uint8_t)~src[i];
+      sharp_lcd_blit_1bpp(x, y + r, riga, NULL, passo, sx0, 0, sx1, 1);
+    }
+    else
+    {
+      /* ink: black where the bit is 1, nothing elsewhere */
+      sharp_lcd_blit_1bpp(x, y + r, nero, src, passo, sx0, 0, sx1, 1);
+    }
+  }
 }
 
 static const orion_gfx_t GFX = {
@@ -366,6 +416,7 @@ static const orion_gfx_t GFX = {
   .present_area = gfx_present_area,
   .set_clip     = gfx_set_clip,
   .clear_clip   = gfx_clear_clip,
+  .blit         = gfx_blit,
 };
 
 /* ==========================================================================
@@ -507,20 +558,32 @@ static const char *sys_argument(void) { return app_host_argomento(); }
 static void sys_set_fps(int f) { app_host_set_fps(f); }
 static int  sys_fps(void)      { return app_host_fps(); }
 
+/* The firmware's bar is 30 px plus 2 of gap (UI_CONTENT_Y in ui.h). */
+#define BARRA_H  32
+
 static void sys_status_bar(bool show)
 {
-  /* Does nothing yet; content_area() already tells apps where they may
-     draw. */
-  (void)show;
+  app_host_set_barra(show);
+  if (show && !sharp_lcd_busy())
+  {
+    /* On screen at once: the service in app_host only sends changes, and
+       an app that draws nothing yet would show no bar until the minute. */
+    ui_barra_stato_disegna();
+    (void)sharp_lcd_refresh_async();
+  }
 }
 
 static void sys_content_area(int *x, int *y, int *w, int *h)
 {
+  const int top = app_host_barra() ? BARRA_H : 0;
+
   if (x) *x = 0;
-  if (y) *y = 0;
+  if (y) *y = top;
   if (w) *w = ORION_SCREEN_W;
-  if (h) *h = ORION_SCREEN_H;
+  if (h) *h = ORION_SCREEN_H - top;
 }
+
+static void sys_sleep_after(int ms) { app_host_set_sonno((ms > 0) ? (uint32_t)ms : 0U); }
 
 static void sys_log(const char *fmt, ...)
 {
@@ -774,6 +837,7 @@ static const orion_sys_t SYS = {
   .alarm_set    = sys_alarm_set,
   .alarm_clear  = sys_alarm_clear,
   .alarm_get    = sys_alarm_get,
+  .sleep_after  = sys_sleep_after,
 };
 
 /* ==========================================================================
@@ -784,6 +848,9 @@ static const orion_sys_t SYS = {
  */
 extern const orion_audio_t ORION_AUDIO; /* orion_audio.c */
 extern const orion_mic_t   ORION_MIC;   /* orion_audio.c */
+extern const orion_music_t ORION_MUSIC; /* orion_music.c */
+extern const orion_gps_t   ORION_GPS;
+extern const orion_video_t ORION_VIDEO; /* firmware orion_video.c, emulator emu_video.c */   /* the platform: firmware orion_gps.c, emulator emu_gps.c */
 extern const orion_fs_t   ORION_FS;    /* orion_fs.c   */
 extern const orion_pref_t ORION_PREF;  /* orion_pref.c */
 extern const orion_math_t ORION_MATH;  /* orion_math.c / emu_math.c */
@@ -811,6 +878,10 @@ static const orion_api_t API = {
   .ble     = &ORION_BLE,
   .mesh    = &ORION_MESH,
   .looper  = &ORION_LOOPER,
+  .pocket  = NULL,
+  .music   = &ORION_MUSIC,
+  .gps     = &ORION_GPS,
+  .video   = &ORION_VIDEO,
 };
 
 const orion_api_t *orion_api(void) { return &API; }

@@ -11,6 +11,12 @@ orion = {}
 orion.WHITE = 0
 --- Black (1).
 orion.BLACK = 1
+--- orion.gfx.blit: bit 1 is black, bit 0 leaves the screen as it is (default).
+orion.BLIT_INK = 0
+--- orion.gfx.blit: bit 1 is black, bit 0 is white.
+orion.BLIT_OPAQUE = 1
+--- orion.gfx.blit: the panel's own convention (bit 1 white), as in .pdar and .obm.
+orion.BLIT_PANEL = 2
 --- Screen width in pixels (536).
 orion.W = 536
 --- Screen height in pixels (336).
@@ -61,6 +67,10 @@ function orion.gfx.font_metrics(font) end
 ---@param path string
 ---@return orion.image|nil, string|nil
 function orion.gfx.image(path) end
+--- Draws a 1-bit picture from a string: h rows of ceil(w/8) bytes, MSB on the
+--- left. API 0.5.0.
+---@param mode? integer orion.BLIT_INK (default), BLIT_OPAQUE or BLIT_PANEL
+function orion.gfx.blit(x, y, w, h, data, mode) end
 --- Sends the whole screen to the display: ~75 ms. Returns false if the
 --- previous transfer is still running.
 ---@return boolean
@@ -142,6 +152,14 @@ function orion.sys.alarms() end
 --- The usable area: x, y, width, height.
 ---@return integer, integer, integer, integer
 function orion.sys.content_area() end
+--- Keeps the system status bar in the top 32 rows while the app is open.
+--- API 0.5.0.
+---@param on boolean
+function orion.sys.status_bar(on) end
+--- Lets the device sleep (about 2 mA) after ms without keys and presents;
+--- 0 = never. API 0.5.0.
+---@param ms integer
+function orion.sys.sleep_after(ms) end
 ---@return string
 function orion.sys.version() end
 --- Closes the app and returns to the launcher.
@@ -432,6 +450,97 @@ function orion.mesh.lost() end
 function orion.mesh.position() end
 --- Leave the radio on when the app closes.
 function orion.mesh.keep_on() end
+--- The history, oldest first; with to and channel only one conversation.
+--- API 0.8.0.
+---@return table[]
+function orion.mesh.messages(from, to, channel) end
+--- The nodes with a direct chat, newest first.
+---@return table[]
+function orion.mesh.conversations() end
+--- One node (number or "!id"), or nil.
+---@return table|nil
+function orion.mesh.node(num) end
+--- How many nodes were heard in the last s seconds.
+---@return integer
+function orion.mesh.heard(s) end
+--- Unread messages in a conversation; with no argument, in all.
+---@return integer
+function orion.mesh.unread(to, channel) end
+function orion.mesh.mark_read(to, channel) end
+--- A number that changes when anything shown changes.
+---@return integer
+function orion.mesh.changed() end
+--- Orderly shutdown: blocks about 10 s.
+function orion.mesh.off() end
+--- Our node's settings, or nil when not ready.
+---@return table|nil {known, region, preset, region_unset, hop, tx, bluetooth?, firmware}
+function orion.mesh.radio() end
+--- The node's hop limit, 1..7 (the node saves and reboots).
+---@return boolean
+function orion.mesh.set_hop(n) end
+--- The node's Bluetooth (the node saves and reboots).
+---@return boolean
+function orion.mesh.set_bluetooth(on) end
+--- The beep on a message; without an argument it reads it.
+---@return boolean
+function orion.mesh.sound(on) end
+
+-- ========================================================================
+--  gps: the built-in GPS on boards without the radio (API 0.7.0)
+-- ========================================================================
+---@class orion.gps
+orion.gps = {}
+---@return boolean
+function orion.gps.available() end
+--- Switches it on: about 30 mA, and no sleep while on.
+---@return boolean|nil ok, string? why
+function orion.gps.on() end
+function orion.gps.off() end
+---@return table {on, on_s, bytes, sentences, errors, quiet_ms, fix, mode, used, in_view, signal, lat?, lon?, lat_e7?, lon_e7?, age?, alt?, hdop?, utc?}
+function orion.gps.info() end
+--- Tracked satellites, strongest first: {sys, prn, snr}.
+---@return table[]
+function orion.gps.satellites() end
+
+-- ========================================================================
+--  video: the firmware's video player (API 0.7.0)
+-- ========================================================================
+---@class orion.video
+orion.video = {}
+--- false in the emulator.
+---@return boolean
+function orion.video.available() end
+--- Plays a .bin or .av file; BLOCKS until it ends or ESC.
+---@return boolean|nil ok, string? why
+function orion.video.play(path) end
+---@return table {frames, ms, skipped, gaps}
+function orion.video.stats() end
+
+-- ========================================================================
+--  music: the system's music queue, which outlives the app (API 0.6.0)
+-- ========================================================================
+---@class orion.music
+orion.music = {}
+--- Replaces the queue (paths under shared/) and plays track start.
+---@return boolean|nil ok, string? why
+function orion.music.set_queue(paths, start) end
+function orion.music.add(path) end
+function orion.music.clear() end
+function orion.music.play(i) end
+function orion.music.pause() end
+function orion.music.resume() end
+function orion.music.toggle() end
+function orion.music.stop() end
+function orion.music.next() end
+function orion.music.prev() end
+---@return table {state, index, count, path, pos, len}
+function orion.music.info() end
+---@return string|nil
+function orion.music.path(i) end
+---@return integer, integer
+function orion.music.levels() end
+---@return table|nil
+function orion.music.spectrum() end
 
 -- ========================================================================
 --  mem: large memory blocks
@@ -496,6 +605,12 @@ function orion.mic.read(n) end
 --- The sample rate actually in use.
 ---@return integer
 function orion.mic.rate() end
+--- Records like the device's recorder (a new RECnnn.WAV in /records); the
+--- recording goes on after the app closes. API 0.6.0.
+---@return boolean|nil ok, string? why
+function orion.mic.rec_auto(source) end
+---@return table {recording, ms, peak, lost, clipped, gain, source, headset, file, status, errors}
+function orion.mic.rec_info() end
 
 -- ========================================================================
 --  The three functions an app defines

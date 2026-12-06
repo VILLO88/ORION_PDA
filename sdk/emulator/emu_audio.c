@@ -22,7 +22,8 @@
  * "not found".
  *
  * The microphone is the PC's (SDL capture), for listen()/read()/level()
- * and the looper; rec_file() is not emulated. ORION_MIC=0 switches it off.
+ * and the looper; rec_file() is not emulated. ORION_MIC=0 switches it off,
+ * ORION_MIC=tone feeds a test tone instead.
  * On macOS the terminal needs the microphone permission, or SDL hears
  * silence. The PC's two devices have two clocks, so a long loop drifts by
  * a little: on the board input and output share one oscillator.
@@ -30,6 +31,7 @@
 #include "orion_api.h"
 #include "orion_fs.h"
 #include "orion_looper.h"
+#include "orion_music.h"
 #include <SDL.h>
 #include <math.h>
 #include <stdio.h>
@@ -57,6 +59,8 @@ static bool   provato = false, ok = false;
 static suono_t musica;
 static bool    musica_suona = false;
 static double  musica_pos   = 0.0;     /* in source frames */
+static bool    musica_pausa = false;   /* the queue paused it: kept, silent */
+static int     musica_pic_l, musica_pic_r;   /* peaks of the last buffer, 0..32767 */
 
 static suono_t sfx[SFX_SLOT];
 static struct { int id; size_t pos; int vol; bool attiva; } voce[SFX_VOCI];
@@ -84,7 +88,7 @@ static void callback(void *ud, Uint8 *flusso, int byte)
     {
         float l = 0.0f, r = 0.0f;
 
-        if (musica_suona)
+        if (musica_suona && !musica_pausa)
         {
             const size_t k = (size_t)musica_pos;
 
@@ -96,6 +100,8 @@ static void callback(void *ud, Uint8 *flusso, int byte)
 
                 l = (float)p[0] + ((float)p[2] - (float)p[0]) * f;
                 r = (float)p[1] + ((float)p[3] - (float)p[1]) * f;
+                if ((int)fabsf(l) > musica_pic_l) musica_pic_l = (int)fabsf(l);
+                if ((int)fabsf(r) > musica_pic_r) musica_pic_r = (int)fabsf(r);
                 musica_pos += (double)musica.rate / (double)OUT_RATE;
             }
         }
@@ -278,7 +284,7 @@ static orion_result_t au_play(const char *p)
     SDL_LockAudioDevice(dev);
     musica_suona = false;
     free(musica.pcm);
-    musica = nuovo; musica_pos = 0.0; musica_suona = true;
+    musica = nuovo; musica_pos = 0.0; musica_suona = true; musica_pausa = false;
     SDL_UnlockAudioDevice(dev);
     return ORION_OK;
 }
@@ -413,7 +419,7 @@ static orion_result_t mi_gain(int g)                { (void)g; return ORION_OK; 
    looper gets every sample. */
 static SDL_AudioDeviceID cap = 0;
 static int      cap_div = 1, cap_rate = 0, cap_level = 0;
-static bool     cap_listen = false, cap_looper = false;
+static bool     cap_listen = false, cap_looper = false, cap_tono = false;
 static int16_t  cap_ring[2048];
 static volatile unsigned cap_w = 0, cap_r = 0;
 static int32_t  cap_acc = 0;
@@ -426,6 +432,14 @@ static void cap_cb(void *ud, Uint8 *flusso, int byte)
     int pk = 0;
 
     (void)ud;
+    /* ORION_MIC=tone: a 220 Hz sawtooth in place of the microphone, for key
+       scripts without a person (and with SDL_AUDIODRIVER=dummy) */
+    if (cap_tono)
+    {
+        static unsigned ph = 0;
+        int16_t *w = (int16_t *)flusso;
+        for (int i = 0; i < n; i++) { w[i] = (int16_t)((int)((ph * 220u) % OUT_RATE) * 16000 / OUT_RATE - 8000); ph++; }
+    }
     for (int i = 0; i < n; i++)
     {
         const int a = (p[i] < 0) ? -p[i] : p[i];
@@ -451,6 +465,7 @@ static bool cap_apri(void)
 
     if (cap != 0) return true;
     if ((e != NULL) && (e[0] == '0')) return false;
+    cap_tono = (e != NULL) && (strcmp(e, "tone") == 0);
     if (!apri()) return false;
     SDL_zero(voluto);
     voluto.freq = OUT_RATE; voluto.format = AUDIO_S16SYS;
@@ -518,9 +533,52 @@ int  looper_hw_output(void) { return 0; }      /* the PC's speakers count as hea
 void looper_hw_lock(void)   { if (dev != 0) SDL_LockAudioDevice(dev); }
 void looper_hw_unlock(void) { if (dev != 0) SDL_UnlockAudioDevice(dev); }
 
+static orion_result_t mi_rec_auto(orion_mic_src_t s);
+static void mi_rec_info(orion_rec_info_t *o);
+
 const orion_mic_t ORION_MIC = {
     .rec_file = mi_rec, .rec_stop = mi_stop, .is_recording = mi_recording,
     .rec_seconds = mi_seconds, .set_gain = mi_gain,
     .listen = mi_listen, .listen_stop = mi_listen_stop, .rate = mi_rate,
     .level = mi_level, .read_pcm = mi_read,
+    .rec_auto = mi_rec_auto, .rec_info = mi_rec_info,
 };
+
+/* ------------------------------------------------- the music queue's player --
+ * orion_music.c (the same file as the device) drives these. WAV only, as
+ * play_file: the PC has no MP3 decoder here. No spectrum: the app falls back
+ * to the levels. */
+bool orion_music_hw_start(const char *p) { return au_play(p) == ORION_OK; }
+void orion_music_hw_stop(void)  { (void)au_stop(); }
+void orion_music_hw_pause(void)
+{
+    if (!ok) return;
+    SDL_LockAudioDevice(dev); musica_pausa = true;  SDL_UnlockAudioDevice(dev);
+}
+void orion_music_hw_resume(void)
+{
+    if (!ok) return;
+    SDL_LockAudioDevice(dev); musica_pausa = false; SDL_UnlockAudioDevice(dev);
+}
+bool orion_music_hw_busy(void)   { return au_playing(); }
+int  orion_music_hw_pos_ms(void) { return au_position(); }
+int  orion_music_hw_len_ms(void) { return au_duration(); }
+bool orion_music_hw_levels(int *l, int *r)
+{
+    if (!ok) { *l = *r = 0; return false; }
+    SDL_LockAudioDevice(dev);
+    *l = musica_pic_l * 1000 / 32767; *r = musica_pic_r * 1000 / 32767;
+    musica_pic_l = musica_pic_r = 0;
+    SDL_UnlockAudioDevice(dev);
+    return (*l | *r) != 0;
+}
+int  orion_music_hw_spectrum(float *db, int n) { (void)db; (void)n; return 0; }
+bool orion_volume_tasto(uint8_t code, bool pressed) { (void)code; (void)pressed; return false; }
+
+/* The recorder is the firmware's: here nothing records. */
+static orion_result_t mi_rec_auto(orion_mic_src_t s) { (void)s; return ORION_ERR_NOT_FOUND; }
+static void mi_rec_info(orion_rec_info_t *o)
+{
+    memset(o, 0, sizeof *o);
+    o->file = ""; o->status = "no recorder in the emulator"; o->gain = 1;
+}

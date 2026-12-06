@@ -29,9 +29,27 @@
  * after b until its samples are in, plus FADE samples written with a gain
  * going to zero: on a first recording they land on the start of the loop
  * and make the joint a crossfade instead of a click.
+ *
+ * ---------------------------------------------------------------------------
+ * The looper 2 (3/12/2026): one loop, layers, a tempo grid
+ * ---------------------------------------------------------------------------
+ * Pressing a key on time, to the sample, is not possible on a keyboard, and
+ * the first version asked exactly that. Now, as on the loop pedals:
+ *   - the four tracks are LAYERS of one loop: recording on an empty track
+ *     when the loop exists makes a layer as long as the loop, and the app
+ *     undoes by muting the newest one;
+ *   - with a TEMPO the first recording starts on a bar (after a bar of
+ *     count-in) and ends at the end of a bar, or by itself after N bars.
+ *     The take's window [a, b) is simply placed in the future: the input
+ *     writes only inside it, and the mixer starts playing the track at b
+ *     (`play_from`), so nobody has to be on time;
+ *   - the metronome is made in the mixer, on the same clock: its beats are
+ *     at multiples of `beat_len` from phase 0, which is the loop's start.
  */
 #include "orion_looper.h"
 #include <string.h>
+
+#include "orion_fs.h"
 
 #define NT        ORION_LOOP_TRACKS
 #define RATE      48000
@@ -53,6 +71,7 @@ typedef struct {
     volatile int      vol;       /* 0..100                                */
     volatile bool     muted;
     volatile int      level;
+    volatile int32_t  play_from; /* RECORDING: the mixer plays it from here */
     uint8_t           env[ENV_N];
 } trk_t;
 
@@ -65,11 +84,8 @@ typedef struct {
 
 static trk_t             T[NT];
 static take_t            takes[2];          /* the one closing, the next   */
-static int16_t          *undo_buf;
 static int               undo_track = -1;   /* the last take, for undo     */
 static bool              undo_first;
-static uint32_t          undo_len;
-static int32_t           undo_origin;
 
 static bool              aperto;
 static volatile uint32_t out_count;
@@ -85,6 +101,7 @@ static int32_t           latency = 2048;
 static uint32_t          master;            /* 0 = no loop yet             */
 static int32_t           master_origin;
 static int               in_level;
+static int32_t           in_last_p;         /* phase after the last microphone sample written */
 /* record() on a track whose first take is still closing: the overdub
    starts when that take is complete, so the undo copy has all of it */
 static int               pending = -1;
@@ -92,6 +109,51 @@ static int32_t           pending_a;
 
 static int32_t mixbuf[MIX_MAX];
 static int16_t tmp[MIX_MAX];
+
+/* the tempo grid and the metronome */
+#define CLICK_N   1200           /* 25 ms                                 */
+#define ARM_PRE   480            /* auto rec keeps 10 ms before the sound */
+static int32_t           beat_len;          /* 0 = free time               */
+static int32_t           bar_len;
+static int               beats_bar = 4;
+static int               bars_fixed;        /* 0 = closed by the key       */
+static bool              count_in = true;
+static volatile int      click_mode = 1;
+static volatile int      click_vol = 60;
+static volatile bool     first_open;        /* count-in or first take open */
+static int16_t           click_hi[CLICK_N], click_lo[CLICK_N];
+static bool              click_ready;
+static int               armed = -1;
+static int               arm_thr;
+static volatile int32_t  stop_at = INT32_MAX;
+
+static void click_build(void)
+{
+    /* two short tones with a fast decay: 1760 Hz on the first beat, 880 on
+       the others. A parabolic sine, no libm in the audio path. */
+    for (int i = 0; i < CLICK_N; i++)
+    {
+        const int32_t env = 32767 - (int32_t)((int64_t)i * 32767 / CLICK_N);
+        for (int k = 0; k < 2; k++)
+        {
+            const int32_t f = k ? 880 : 1760;
+            int32_t x = (int32_t)(((int64_t)i * f * 65536 / RATE) & 0xFFFF);   /* 0..65535 = one turn */
+            int32_t s;
+            x -= 32768;                                                     /* -pi..pi */
+            s = (int32_t)(((int64_t)x * (32768 - ((x < 0) ? -x : x))) >> 13); /* ~ sin * 32767 */
+            s = (int32_t)(((int64_t)s * env) >> 15);
+            (k ? click_lo : click_hi)[i] = (int16_t)(-s / 3);
+        }
+    }
+    click_ready = true;
+}
+
+static int32_t floor_div(int32_t a, int32_t b)
+{
+    int32_t q = a / b;
+    if ((a % b != 0) && ((a < 0) != (b < 0))) q--;
+    return q;
+}
 
 static int32_t phase_now(void) { return (int32_t)(out_count - (uint32_t)t0); }
 static int32_t heard_now(void) { return phase_now() - latency; }
@@ -115,6 +177,11 @@ void orion_looper_mix(int16_t *stereo, uint32_t frames)
     {
         const uint32_t n = (frames > MIX_MAX) ? MIX_MAX : frames;
 
+        if (aperto && playing && (phase_now() >= stop_at))
+        {
+            playing = false;                 /* the end of the loop was asked */
+            stop_at = INT32_MAX;
+        }
         if (aperto && playing)
         {
             const int32_t ph = phase_now();
@@ -125,12 +192,22 @@ void orion_looper_mix(int16_t *stereo, uint32_t frames)
                 trk_t         *k = &T[t];
                 const uint32_t len = k->len;
                 int32_t        g, pk = 0;
-                uint32_t       i0, done = 0U;
+                uint32_t       i0, done = 0U, s0 = 0U;
 
-                if ((len == 0U) || k->muted || (k->state == ORION_LOOP_RECORDING)) { k->level = 0; continue; }
+                if ((len == 0U) || k->muted) { k->level = 0; continue; }
+                if (k->state == ORION_LOOP_RECORDING)
+                {
+                    /* a first take closed in the future: it starts playing at
+                       its end, to the sample, from inside this block */
+                    const int32_t pf = k->play_from;
+                    if (ph + (int32_t)n <= pf) { k->level = 0; continue; }
+                    if (ph < pf) s0 = (uint32_t)(pf - ph);
+                    else k->state = ORION_LOOP_PLAYING;
+                }
                 /* the samples in one or two pieces, copied out of the large
                    memory in blocks: scattered reads there cost 488 ns each */
-                i0 = wrap(ph - k->origin, len);
+                i0 = wrap(ph + (int32_t)s0 - k->origin, len);
+                if (s0 > 0U) { memset(tmp, 0, s0 * sizeof(int16_t)); done = s0; }
                 while (done < n)
                 {
                     uint32_t run = len - i0;
@@ -150,6 +227,23 @@ void orion_looper_mix(int16_t *stereo, uint32_t frames)
                 }
                 any = true;
                 k->level = (pk * 1000) / 32768;
+            }
+            /* the metronome, on the beats of the grid */
+            if ((beat_len > 0) && click_ready && ((click_mode == 2) || ((click_mode == 1) && first_open)))
+            {
+                const int32_t g = (click_vol * 256) / 100;
+                if (!any) { memset(mixbuf, 0, n * sizeof(int32_t)); any = true; }
+                for (uint32_t i = 0U; i < n; i++)
+                {
+                    const int32_t p   = ph + (int32_t)i;
+                    const int32_t b   = floor_div(p, beat_len);
+                    const int32_t pos = p - b * beat_len;
+                    if (pos < CLICK_N)
+                    {
+                        const int32_t nb = b - floor_div(b, beats_bar) * beats_bar;
+                        mixbuf[i] += ((nb == 0) ? click_hi[pos] : click_lo[pos]) * g >> 8;
+                    }
+                }
             }
             if (any)
             {
@@ -185,12 +279,11 @@ static void start_overdub(take_t *tk, int track, int32_t a)
 {
     trk_t *k = &T[track];
 
-    /* the copy for undo, before anything is added */
-    memcpy(undo_buf, k->buf, k->len * sizeof(int16_t));
-    undo_len    = k->len;
-    undo_origin = k->origin;
-    undo_first  = false;
-    undo_track  = track;
+    /* No copy for undo since the looper 2 (3/12/2026): every overdub is a
+       new layer, undone by muting it, and the fifth buffer the copy took
+       went to the length of the loop (14 -> 18 s). An overdub on a track
+       that already has sound, which the API still allows, cannot be undone. */
+    undo_track  = -1;
     k->state    = ORION_LOOP_OVERDUB;
     tk->track = track;
     tk->a     = a;
@@ -205,6 +298,7 @@ static void take_done(take_t *tk, int32_t in_end)
     const int t = tk->track;
 
     if (k->state == ORION_LOOP_OVERDUB) k->state = ORION_LOOP_PLAYING;
+    if (tk->first) first_open = false;
     tk->on = false;
     if (pending == t)
     {
@@ -213,6 +307,10 @@ static void take_done(take_t *tk, int32_t in_end)
         start_overdub(tk, t, (pending_a > in_end) ? pending_a : in_end);
     }
 }
+
+static void start_first(int track, int32_t a);
+static void clear_track(int t);
+static void lp_clear(int track);
 
 void orion_looper_input(const int16_t *pcm, uint32_t n)
 {
@@ -246,6 +344,27 @@ void orion_looper_input(const int16_t *pcm, uint32_t n)
 
     /* phase heard when the first sample of this block was taken */
     p0 = (int32_t)(in_count - n) + D - latency - t0;
+
+    /* auto rec: the take starts at the first loud sample, 10 ms early */
+    if (armed >= 0)
+    {
+        const int32_t thr = (arm_thr * 32768) / 1000;
+        for (uint32_t i = 0U; i < n; i++)
+        {
+            const int32_t v = pcm[i];
+            if (((v < 0) ? -v : v) >= thr)
+            {
+                int32_t a = p0 + (int32_t)i - ARM_PRE;
+                const int t = armed;
+                if (a < p0) a = p0;
+                armed = -1;
+                looper_hw_unlock();
+                start_first(t, a);
+                looper_hw_lock();
+                break;
+            }
+        }
+    }
 
     for (int s = 0; s < 2; s++)
     {
@@ -290,6 +409,7 @@ void orion_looper_input(const int16_t *pcm, uint32_t n)
         }
         if ((tk->b != INT32_MAX) && (p0 + (int32_t)n >= end)) take_done(tk, p0 + (int32_t)n);
     }
+    in_last_p = p0 + (int32_t)n;
 
     /* a first take reaching the end of its memory stops by itself */
     for (int s = 0; s < 2; s++)
@@ -327,12 +447,15 @@ static orion_result_t lp_open(orion_mic_src_t src, int seconds)
         T[i].vol = 80;
         if (T[i].buf == NULL) { lp_close(); return ORION_ERR_MEMORY; }
     }
-    undo_buf = (int16_t *)ORION_MEM.alloc((int)(cap * sizeof(int16_t)), ORION_MEM_ANY);
-    if (undo_buf == NULL) { lp_close(); return ORION_ERR_MEMORY; }
 
     undo_track = -1;
     pending = -1;
     playing = false;
+    first_open = false;
+    armed = -1;
+    stop_at = INT32_MAX;
+    for (int i = 0; i < NT; i++) T[i].play_from = INT32_MAX;
+    if (!click_ready) click_build();
     master = 0U;
     in_count = 0U;
     D_noto = false;
@@ -357,8 +480,6 @@ static void lp_close(void)
         T[i].buf = NULL;
         T[i].len = 0U;
     }
-    if (undo_buf != NULL) ORION_MEM.free(undo_buf);
-    undo_buf = NULL;
     memset(takes, 0, sizeof takes);
 }
 
@@ -387,6 +508,41 @@ static void lp_stop_record(void)
         n = tk->b - tk->a;
         if (tk->first)
         {
+            if ((master == 0U) && (bar_len > 0))
+            {
+                /* on the grid: to the end of the bar being played, at least
+                   one, and as many whole bars as the memory holds. A press
+                   just AFTER a bar line closes on that line: who closes "on
+                   the one" presses a moment late, and rounding up made the
+                   loop a bar too long. Half a beat of tolerance. */
+                int32_t bars = (n <= 0) ? 0 : n / bar_len;
+                const int32_t over = (n <= 0) ? 0 : n - bars * bar_len;
+                const int32_t most = (int32_t)k->cap / bar_len;
+                if ((bars == 0) || (over > beat_len / 2)) bars++;
+                if (bars > most) bars = most;
+                n = bars * bar_len;
+                tk->b = tk->a + n;
+                master = (uint32_t)n;
+                master_origin = tk->a;
+                k->len = master;
+                k->play_from = tk->b;
+                /* closed in the past: what came in after b was written past
+                   the end; its first FADE samples are faded onto the start
+                   here, as the input does with those still to come */
+                {
+                    const int32_t pend = (in_last_p < tk->b + FADE) ? in_last_p : tk->b + FADE;
+                    for (int32_t p = tk->b; p < pend; p++)
+                    {
+                        const uint32_t src = (uint32_t)(p - k->origin);
+                        const uint32_t dst = (uint32_t)(p - tk->b);
+                        int32_t        sum;
+                        if (src >= k->cap) break;
+                        sum = k->buf[dst] + (k->buf[src] * (tk->b + FADE - p)) / FADE;
+                        k->buf[dst] = (int16_t)((sum > 32767) ? 32767 : (sum < -32768) ? -32768 : sum);
+                    }
+                }
+                continue;                    /* stays RECORDING: the mixer plays it from b */
+            }
             if (master == 0U)
             {
                 if (n < MIN_LOOP) n = MIN_LOOP;
@@ -421,6 +577,7 @@ static orion_result_t lp_record(int track)
     take_t *tk = NULL;
 
     if (!aperto || (track < 0) || (track >= NT)) return ORION_ERR_ARG;
+    armed = -1;                             /* a press while armed: now */
     lp_stop_record();                       /* one take open at a time */
     looper_hw_lock();
     for (int s = 0; s < 2; s++) if (!takes[s].on) { tk = &takes[s]; break; }
@@ -438,12 +595,57 @@ static orion_result_t lp_record(int track)
         }
     }
 
+    /* the first recording on a tempo grid: in the future, on a bar */
+    if ((bar_len > 0) && (master == 0U) && !any_content())
+    {
+        int32_t a;
+        if (!playing)
+        {
+            /* the count-in is the bar before phase 0 */
+            t0 = (int32_t)out_count - latency + (count_in ? bar_len : 0);
+            playing = true;
+            a = 0;
+        }
+        else
+        {
+            a = floor_div(heard_now() + bar_len - 1, bar_len) * bar_len;
+        }
+        looper_hw_unlock();
+        start_first(track, a);
+        return ORION_OK;
+    }
+
     if (!playing) start_playing(any_content() ? master_origin : 0);
 
     tk->track = track;
     tk->a     = heard_now();
     tk->b     = INT32_MAX;
     tk->first = (k->len == 0U);
+
+    /* a first take still closing in the future (on the grid): what follows
+       starts where it ends, or the end of the bar would be recorded twice */
+    for (int s = 0; s < 2; s++)
+        if (takes[s].on && takes[s].first && (takes[s].b != INT32_MAX) && (takes[s].b > tk->a))
+            tk->a = takes[s].b;
+
+    /* a new LAYER: an empty track while the loop exists is as long as the
+       loop and starts with it; the take adds into silence */
+    if (tk->first && (master != 0U))
+    {
+        if (master > k->cap) { looper_hw_unlock(); return ORION_ERR_MEMORY; }
+        memset(k->buf, 0, master * sizeof(int16_t));
+        memset(k->env, 0, sizeof k->env);
+        k->len       = master;
+        k->origin    = master_origin;
+        k->play_from = INT32_MAX;
+        k->state     = ORION_LOOP_OVERDUB;
+        tk->first    = false;
+        tk->on       = true;
+        undo_track   = track;
+        undo_first   = true;               /* undoing it clears it */
+        looper_hw_unlock();
+        return ORION_OK;
+    }
     if (tk->first)
     {
         k->origin = tk->a;
@@ -463,9 +665,223 @@ static orion_result_t lp_record(int track)
     return ORION_OK;
 }
 
+/* A first recording on `track` from phase `a` (now, a bar ahead, or the
+   first loud sample). With a fixed number of bars it is closed already. */
+static void start_first(int track, int32_t a)
+{
+    take_t *tk = NULL;
+    trk_t  *k  = &T[track];
+
+    looper_hw_lock();
+    for (int s = 0; s < 2; s++) if (!takes[s].on) { tk = &takes[s]; break; }
+    if (tk == NULL) { looper_hw_unlock(); return; }
+    if (!playing) start_playing(0);
+    tk->track = track;
+    tk->a     = a;
+    tk->b     = INT32_MAX;
+    tk->first = true;
+    tk->on    = true;
+    k->origin = a;
+    k->state  = ORION_LOOP_RECORDING;
+    k->play_from = INT32_MAX;
+    memset(k->env, 0, sizeof k->env);
+    undo_first = true;
+    undo_track = track;
+    first_open = true;
+    if ((bar_len > 0) && (bars_fixed > 0))
+    {
+        int32_t bars = bars_fixed;
+        const int32_t most = (int32_t)k->cap / bar_len;
+        if (bars > most) bars = most;
+        tk->b    = a + bars * bar_len;
+        master   = (uint32_t)(bars * bar_len);
+        master_origin = a;
+        k->len   = master;
+        k->play_from = tk->b;
+    }
+    looper_hw_unlock();
+}
+
+static orion_result_t lp_tempo(int bpm_x10, int beats, int bars, bool ci)
+{
+    if (any_content() || first_open) return ORION_ERR_BUSY;
+    if (bpm_x10 <= 0) { beat_len = 0; bar_len = 0; return ORION_OK; }
+    if ((bpm_x10 < 300) || (bpm_x10 > 3000) || (beats < 1) || (beats > 12) || (bars < 0) || (bars > 64))
+        return ORION_ERR_ARG;
+    beat_len   = (int32_t)(((int64_t)RATE * 600) / bpm_x10);
+    beats_bar  = beats;
+    bar_len    = beat_len * beats;
+    bars_fixed = bars;
+    count_in   = ci;
+    return ORION_OK;
+}
+
+static void lp_click(int mode, int vol)
+{
+    click_mode = (mode < 0) ? 0 : (mode > 2) ? 2 : mode;
+    click_vol  = (vol < 0) ? 0 : (vol > 100) ? 100 : vol;
+}
+
+static orion_result_t lp_arm(int track, int thr)
+{
+    if (!aperto || (track < 0) || (track >= NT)) return ORION_ERR_ARG;
+    if ((bar_len > 0) || any_content() || first_open) return ORION_ERR_BUSY;
+    looper_hw_lock();
+    if (!playing) start_playing(0);
+    arm_thr = (thr < 10) ? 10 : (thr > 900) ? 900 : thr;
+    armed   = track;
+    looper_hw_unlock();
+    return ORION_OK;
+}
+
+static void lp_stop(bool at_end)
+{
+    lp_stop_record();
+    looper_hw_lock();
+    armed = -1;
+    if (at_end && playing && (master != 0U))
+    {
+        const int32_t h = heard_now() - master_origin;
+        int32_t       k = floor_div(h, (int32_t)master) + 1;
+        stop_at = master_origin + k * (int32_t)master;
+    }
+    else
+    {
+        playing = false;
+        stop_at = INT32_MAX;
+        if (!any_content()) first_open = false;
+    }
+    looper_hw_unlock();
+}
+
+static void env_rebuild(trk_t *k)
+{
+    memset(k->env, 0, sizeof k->env);
+    for (uint32_t i = 0U; i < k->len; i += 64U) env_mark(k, i, k->buf[i]);
+}
+
+static orion_result_t lp_merge(int dst, int src)
+{
+    trk_t *d, *s;
+    if ((dst < 0) || (dst >= NT) || (src < 0) || (src >= NT) || (dst == src)) return ORION_ERR_ARG;
+    d = &T[dst]; s = &T[src];
+    if ((d->len == 0U) || (s->len != d->len) || (s->origin != d->origin)) return ORION_ERR_ARG;
+    for (int q = 0; q < 2; q++)
+        if (takes[q].on && ((takes[q].track == dst) || (takes[q].track == src))) return ORION_ERR_BUSY;
+    /* in blocks, each summed and its source zeroed at once: the mixer, which
+       reads both, hears either the two or their sum, never twice */
+    for (uint32_t i = 0U; i < d->len; i += MIX_MAX)
+    {
+        const uint32_t m = (d->len - i > MIX_MAX) ? MIX_MAX : d->len - i;
+        const int32_t  gs = s->muted ? 0 : (s->vol * 256) / 100;
+        const int32_t  gd = (d->vol > 0) ? d->vol : 1;
+        looper_hw_lock();
+        for (uint32_t j = 0U; j < m; j++)
+        {
+            /* the source at its volume, rescaled to the destination's */
+            int32_t v = d->buf[i + j] + ((((int32_t)s->buf[i + j] * gs) >> 8) * 100) / gd;
+            d->buf[i + j] = (int16_t)((v > 32767) ? 32767 : (v < -32768) ? -32768 : v);
+            s->buf[i + j] = 0;
+        }
+        looper_hw_unlock();
+    }
+    looper_hw_lock();
+    env_rebuild(d);
+    clear_track(src);
+    looper_hw_unlock();
+    return ORION_OK;
+}
+
+static void wav_header(uint8_t *h, uint32_t frames)
+{
+    const uint32_t dati = frames * 2U;
+    static const uint8_t base[44] = {
+        'R','I','F','F', 0,0,0,0, 'W','A','V','E', 'f','m','t',' ', 16,0,0,0, 1,0, 1,0,
+        0x80,0xBB,0,0, 0x00,0x77,0x01,0, 2,0, 16,0, 'd','a','t','a', 0,0,0,0 };
+    memcpy(h, base, 44);
+    h[4] = (uint8_t)(dati + 36U); h[5] = (uint8_t)((dati + 36U) >> 8); h[6] = (uint8_t)((dati + 36U) >> 16); h[7] = (uint8_t)((dati + 36U) >> 24);
+    h[40] = (uint8_t)dati; h[41] = (uint8_t)(dati >> 8); h[42] = (uint8_t)(dati >> 16); h[43] = (uint8_t)(dati >> 24);
+}
+
+static orion_result_t lp_save(const char *path)
+{
+    orion_file_t *f;
+    uint8_t       h[44];
+    orion_result_t r = ORION_OK;
+
+    if (!aperto || (master == 0U) || (path == NULL) || (ORION_FS.open == NULL)) return ORION_ERR_ARG;
+    f = ORION_FS.open(path, ORION_WRITE);
+    if (f == NULL) return ORION_ERR_FILE;
+    wav_header(h, master);
+    if (ORION_FS.write(f, h, 44) != 44) r = ORION_ERR_FILE;
+    for (uint32_t i = 0U; (i < master) && (r == ORION_OK); i += MIX_MAX)
+    {
+        const uint32_t m = (master - i > MIX_MAX) ? MIX_MAX : master - i;
+        memset(mixbuf, 0, m * sizeof(int32_t));
+        for (int t = 0; t < NT; t++)
+        {
+            const trk_t *k = &T[t];
+            const int32_t g = (k->vol * 256) / 100;
+            if ((k->len == 0U) || k->muted || (k->state == ORION_LOOP_RECORDING)) continue;
+            /* sample i of the loop, wherever this track starts */
+            for (uint32_t j = 0U; j < m; j++)
+                mixbuf[j] += (k->buf[wrap((int32_t)(master_origin + (int32_t)(i + j)) - k->origin, k->len)] * g) >> 8;
+        }
+        for (uint32_t j = 0U; j < m; j++)
+            tmp[j] = (int16_t)((mixbuf[j] > 32767) ? 32767 : (mixbuf[j] < -32768) ? -32768 : mixbuf[j]);
+        if (ORION_FS.write(f, tmp, (int)(m * 2U)) != (int)(m * 2U)) r = ORION_ERR_FILE;
+    }
+    if (ORION_FS.close(f) != ORION_OK) r = ORION_ERR_FILE;
+    return r;
+}
+
+static orion_result_t lp_load(const char *path)
+{
+    orion_file_t *f;
+    uint8_t       h[44];
+    uint32_t      frames, got = 0U;
+    trk_t        *k = &T[0];
+
+    if (!aperto || (path == NULL) || (ORION_FS.open == NULL)) return ORION_ERR_ARG;
+    f = ORION_FS.open(path, ORION_READ);
+    if (f == NULL) return ORION_ERR_NOT_FOUND;
+    /* only what save() writes: the plain 44-byte header, 48 kHz mono 16 bit */
+    if ((ORION_FS.read(f, h, 44) != 44) || (memcmp(h, "RIFF", 4) != 0) || (memcmp(&h[36], "data", 4) != 0) ||
+        (h[22] != 1) || (h[24] != 0x80) || (h[25] != 0xBB) || (h[34] != 16))
+    {
+        (void)ORION_FS.close(f);
+        return ORION_ERR_ARG;
+    }
+    frames = ((uint32_t)h[40] | ((uint32_t)h[41] << 8) | ((uint32_t)h[42] << 16) | ((uint32_t)h[43] << 24)) / 2U;
+    if (frames > k->cap) frames = k->cap;
+    if (frames < (uint32_t)MIN_LOOP) { (void)ORION_FS.close(f); return ORION_ERR_ARG; }
+    lp_stop(false);
+    lp_clear(-1);
+    while (got < frames)
+    {
+        const uint32_t m = (frames - got > MIX_MAX) ? MIX_MAX : frames - got;
+        if (ORION_FS.read(f, &k->buf[got], (int)(m * 2U)) != (int)(m * 2U)) break;
+        got += m;
+    }
+    (void)ORION_FS.close(f);
+    if (got < (uint32_t)MIN_LOOP) return ORION_ERR_FILE;
+    looper_hw_lock();
+    k->len = got;
+    k->origin = 0;
+    k->state = ORION_LOOP_PLAYING;
+    k->play_from = INT32_MAX;
+    master = got;
+    master_origin = 0;
+    env_rebuild(k);
+    looper_hw_unlock();
+    return ORION_OK;
+}
+
 static void clear_track(int t)
 {
     if (pending == t) pending = -1;
+    if (armed == t) armed = -1;
+    T[t].play_from = INT32_MAX;
     T[t].len = 0U;
     T[t].state = ORION_LOOP_EMPTY;
     T[t].level = 0;
@@ -478,7 +894,7 @@ static void lp_clear(int track)
 {
     looper_hw_lock();
     for (int t = 0; t < NT; t++) if ((track < 0) || (track == t)) clear_track(t);
-    if (!any_content()) { master = 0U; playing = false; }
+    if (!any_content()) { master = 0U; playing = false; first_open = false; stop_at = INT32_MAX; }
     looper_hw_unlock();
 }
 
@@ -490,14 +906,7 @@ static orion_result_t lp_undo(void)
     lp_stop_record();
     looper_hw_lock();
     for (int s = 0; s < 2; s++) if (takes[s].on && takes[s].track == t) takes[s].on = false;
-    if (undo_first) clear_track(t);
-    else
-    {
-        memcpy(T[t].buf, undo_buf, undo_len * sizeof(int16_t));
-        T[t].len = undo_len;
-        T[t].origin = undo_origin;
-        T[t].state = ORION_LOOP_PLAYING;
-    }
+    if (undo_first) clear_track(t);       /* a recording or a layer: it goes */
     undo_track = -1;
     if (!any_content()) { master = 0U; playing = false; }
     looper_hw_unlock();
@@ -549,14 +958,28 @@ static void lp_status(orion_loop_status_t *o)
     o->input_level = in_level;
     o->output      = aperto ? looper_hw_output() : 0;
     o->latency     = latency;
+    o->bar         = bar_len;
+    o->beat        = beat_len;
+    o->beats       = beats_bar;
+    o->phase       = playing ? heard_now() : 0;
+    o->armed       = armed;
+    o->stopping    = (stop_at != INT32_MAX);
     if (pending >= 0) { o->recording = pending; o->recorded = 0; }
-    for (int s = 0; s < 2; s++)
+    /* the take being recorded: a first take whose end is still ahead on the
+       grid wins (an overdub already booked for its end has not started) */
+    for (int pass = 0; (pass < 2) && (o->recording < 0); pass++)
     {
-        if (takes[s].on && takes[s].b == INT32_MAX)
+        for (int s = 0; s < 2; s++)
         {
-            o->recording = takes[s].track;
-            o->recorded  = heard_now() - takes[s].a;
-            if (o->recorded < 0) o->recorded = 0;
+            const bool first_ahead = takes[s].on && takes[s].first && (takes[s].b != INT32_MAX) && (heard_now() < takes[s].b);
+            const bool open_take   = takes[s].on && (takes[s].b == INT32_MAX) && (heard_now() >= takes[s].a - bar_len);
+            if ((pass == 0) ? first_ahead : open_take)
+            {
+                o->recording = takes[s].track;
+                o->recorded  = heard_now() - takes[s].a;
+                if (o->recorded < 0) o->recorded = 0;
+                break;
+            }
         }
     }
     for (int t = 0; t < NT; t++)
@@ -595,4 +1018,11 @@ const orion_looper_t ORION_LOOPER = {
     .clear       = lp_clear,
     .latency     = lp_latency,
     .status      = lp_status,
+    .tempo       = lp_tempo,
+    .click       = lp_click,
+    .arm         = lp_arm,
+    .stop        = lp_stop,
+    .merge       = lp_merge,
+    .save        = lp_save,
+    .load        = lp_load,
 };

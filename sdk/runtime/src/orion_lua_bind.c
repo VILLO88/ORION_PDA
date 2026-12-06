@@ -560,6 +560,139 @@ static int l_mi_rec(lua_State *L)
 }
 
 static int l_mi_stop(lua_State *L)     { (void)L; (void)o->mic->rec_stop(); return 0; }
+
+/* rec_auto([src]): the system's name in /records */
+static int l_mi_rec_auto(lua_State *L)
+{
+    const char *src = luaL_optstring(L, 1, "internal");
+    const orion_result_t r =
+        o->mic->rec_auto((strcmp(src, "headset") == 0) ? ORION_MIC_HEADSET : ORION_MIC_INTERNAL);
+    if (r != ORION_OK)
+    {
+        orion_rec_info_t in;
+        o->mic->rec_info(&in);
+        lua_pushnil(L);
+        lua_pushstring(L, (in.status != NULL) ? in.status : "cannot record");
+        return 2;
+    }
+    lua_pushboolean(L, 1);
+    return 1;
+}
+
+static int l_mi_rec_info(lua_State *L)
+{
+    orion_rec_info_t in;
+    o->mic->rec_info(&in);
+    lua_createtable(L, 0, 11);
+    lua_pushboolean(L, in.recording);   lua_setfield(L, -2, "recording");
+    lua_pushinteger(L, in.elapsed_ms);  lua_setfield(L, -2, "ms");
+    lua_pushinteger(L, in.peak);        lua_setfield(L, -2, "peak");
+    lua_pushinteger(L, in.lost);        lua_setfield(L, -2, "lost");
+    lua_pushinteger(L, in.clipped);     lua_setfield(L, -2, "clipped");
+    lua_pushinteger(L, in.gain);        lua_setfield(L, -2, "gain");
+    lua_pushstring(L, (in.source == ORION_MIC_HEADSET) ? "headset" : "internal");
+    lua_setfield(L, -2, "source");
+    lua_pushboolean(L, in.headset);     lua_setfield(L, -2, "headset");
+    lua_pushstring(L, (in.file != NULL) ? in.file : "");     lua_setfield(L, -2, "file");
+    lua_pushstring(L, (in.status != NULL) ? in.status : ""); lua_setfield(L, -2, "status");
+    lua_pushinteger(L, in.errors);      lua_setfield(L, -2, "errors");
+    return 1;
+}
+
+/* --------------------------------------------------------------------------
+   orion.music: the system queue (orion_music.c). Lua indexes are 1-based.
+   -------------------------------------------------------------------------- */
+static int l_mu_res(lua_State *L, orion_result_t r, const char *why)
+{
+    if (r == ORION_OK) { lua_pushboolean(L, 1); return 1; }
+    lua_pushnil(L);
+    lua_pushstring(L, why);
+    return 2;
+}
+
+/* set_queue({paths}, [start]) : clear, add every path, play `start` (1) */
+static int l_mu_set_queue(lua_State *L)
+{
+    luaL_checktype(L, 1, LUA_TTABLE);
+    const lua_Integer start = luaL_optinteger(L, 2, 1);
+    const lua_Integer n = (lua_Integer)lua_rawlen(L, 1);
+    (void)o->music->clear();
+    for (lua_Integer i = 1; i <= n; i++)
+    {
+        lua_rawgeti(L, 1, i);
+        const char *p = lua_tostring(L, -1);
+        const orion_result_t r = (p != NULL) ? o->music->add(p) : ORION_ERR_ARG;
+        lua_pop(L, 1);
+        if (r == ORION_ERR_MEMORY) break;      /* the queue is full: play what fits */
+        if (r == ORION_ERR_MEMORY) return luaL_error(L, "music.set_queue: queue full at item %d", (int)i);
+        if (r != ORION_OK) return luaL_error(L, "music.set_queue: item %d must be a \"shared/\" path", (int)i);
+    }
+    if (o->music->count() == 0) return l_mu_res(L, ORION_ERR_ARG, "empty queue");
+    const orion_result_t r = o->music->play((int)start - 1);
+    return l_mu_res(L, r, o->music->error());
+}
+
+static int l_mu_play(lua_State *L)
+{
+    const orion_result_t r = o->music->play((int)luaL_checkinteger(L, 1) - 1);
+    return l_mu_res(L, r, (r == ORION_ERR_ARG) ? "no such track" : o->music->error());
+}
+static int l_mu_add(lua_State *L)
+{
+    const orion_result_t r = o->music->add(luaL_checkstring(L, 1));
+    return l_mu_res(L, r, (r == ORION_ERR_MEMORY) ? "queue full" : "not a \"shared/\" path");
+}
+static int l_mu_clear(lua_State *L)  { (void)L; (void)o->music->clear(); return 0; }
+static int l_mu_pause(lua_State *L)  { (void)L; o->music->pause();  return 0; }
+static int l_mu_resume(lua_State *L) { (void)L; o->music->resume(); return 0; }
+static int l_mu_toggle(lua_State *L) { (void)L; o->music->toggle(); return 0; }
+static int l_mu_stop(lua_State *L)   { (void)L; o->music->stop();   return 0; }
+static int l_mu_next(lua_State *L)   { lua_pushboolean(L, o->music->next() == ORION_OK); return 1; }
+static int l_mu_prev(lua_State *L)   { lua_pushboolean(L, o->music->prev() == ORION_OK); return 1; }
+
+/* info() -> {state, index, count, path, pos, len} */
+static int l_mu_info(lua_State *L)
+{
+    static const char *const ST[] = { "stopped", "playing", "paused" };
+    const int st = o->music->state();
+    const int i  = o->music->index();
+    const char *p = o->music->path(i);
+    lua_createtable(L, 0, 6);
+    lua_pushstring(L, ST[(st >= 0 && st <= 2) ? st : 0]); lua_setfield(L, -2, "state");
+    lua_pushinteger(L, i + 1);                  lua_setfield(L, -2, "index");
+    lua_pushinteger(L, o->music->count());      lua_setfield(L, -2, "count");
+    if (p != NULL) { lua_pushstring(L, p);      lua_setfield(L, -2, "path"); }
+    lua_pushinteger(L, o->music->position_ms()); lua_setfield(L, -2, "pos");
+    lua_pushinteger(L, o->music->duration_ms()); lua_setfield(L, -2, "len");
+    return 1;
+}
+
+static int l_mu_path(lua_State *L)
+{
+    const char *p = o->music->path((int)luaL_checkinteger(L, 1) - 1);
+    if (p == NULL) return 0;
+    lua_pushstring(L, p);
+    return 1;
+}
+
+static int l_mu_levels(lua_State *L)
+{
+    int l = 0, r = 0;
+    (void)o->music->levels(&l, &r);
+    lua_pushinteger(L, l); lua_pushinteger(L, r);
+    return 2;
+}
+
+/* spectrum() -> a table of dB per band, or nil when silent or not available */
+static int l_mu_spectrum(lua_State *L)
+{
+    float db[32];
+    const int n = o->music->spectrum(db, 32);
+    if (n <= 0) return 0;
+    lua_createtable(L, n, 0);
+    for (int i = 0; i < n; i++) { lua_pushnumber(L, (lua_Number)db[i]); lua_rawseti(L, -2, i + 1); }
+    return 1;
+}
 static int l_mi_recording(lua_State *L){ lua_pushboolean(L, o->mic->is_recording()); return 1; }
 static int l_mi_seconds(lua_State *L)  { lua_pushinteger(L, o->mic->rec_seconds()); return 1; }
 static int l_mi_gain(lua_State *L)
@@ -782,6 +915,26 @@ static const luaL_Reg IMGMT[] = {
     {NULL, NULL}
 };
 
+/* orion.gfx.blit(x, y, w, h, data [, mode]) since 0.5.0: a 1-bit picture
+   from a string, rows of ceil(w/8) bytes. A short string is an error here
+   rather than a silent nothing in the firmware. */
+static int l_gfx_blit(lua_State *Ls)
+{
+    size_t      len;
+    const int   x = (int)luaL_checkinteger(Ls, 1), y = (int)luaL_checkinteger(Ls, 2);
+    const int   w = (int)luaL_checkinteger(Ls, 3), h = (int)luaL_checkinteger(Ls, 4);
+    const char *d = luaL_checklstring(Ls, 5, &len);
+    const int   mode = (int)luaL_optinteger(Ls, 6, ORION_BLIT_INK);
+
+    if ((w <= 0) || (h <= 0)) return 0;
+    if (len < (size_t)((w + 7) / 8) * (size_t)h)
+        return luaL_error(Ls, "blit: %d bytes for %dx%d, %d needed",
+                          (int)len, w, h, ((w + 7) / 8) * h);
+    if (o->gfx->blit != NULL)
+        o->gfx->blit(x, y, w, h, (const uint8_t *)d, len, mode);
+    return 0;
+}
+
 /* Returns nil and a message on failure, like the other loaders. */
 static int l_gfx_image(lua_State *Ls)
 {
@@ -865,7 +1018,7 @@ static const luaL_Reg GFX[] = {
     {"text", l_text},   {"text_width", l_text_width},
     {"system_font", l_system_font}, {"set_font", l_set_font},
     {"font_metrics", l_font_metrics},
-    {"image", l_gfx_image},
+    {"image", l_gfx_image}, {"blit", l_gfx_blit},
     {"present", l_present}, {"present_area", l_present_area},
     {"set_clip", l_set_clip}, {"clear_clip", l_clear_clip},
     {NULL, NULL}
@@ -945,6 +1098,129 @@ static const luaL_Reg MIC[] = {
     {"set_gain", l_mi_gain}, {"level", l_mi_level},
     {"listen", l_mi_listen}, {"listen_stop", l_mi_listen_stop},
     {"read", l_mi_read}, {"rate", l_mi_rate},
+    {"rec_auto", l_mi_rec_auto}, {"rec_info", l_mi_rec_info},
+    {NULL, NULL}
+};
+
+/* --------------------------------------------------------------------------
+   orion.gps (0.7.0): the GPS of boards without the radio module.
+   -------------------------------------------------------------------------- */
+static int l_gp_available(lua_State *L) { lua_pushboolean(L, o->gps->available()); return 1; }
+
+static int l_gp_on(lua_State *L)
+{
+    const orion_result_t r = o->gps->on();
+    if (r == ORION_OK) { lua_pushboolean(L, 1); return 1; }
+    lua_pushnil(L);
+    lua_pushstring(L, (r == ORION_ERR_NOT_FOUND) ? "no GPS on this board" : "the GPS did not start");
+    return 2;
+}
+
+static int l_gp_off(lua_State *L) { (void)L; o->gps->off(); return 0; }
+
+/* lat/lon in degrees for arithmetic, and lat_e7/lon_e7 exact: Lua numbers
+   are 32-bit floats here, and the sixth decimal of a float latitude is
+   noise. */
+static int l_gp_info(lua_State *L)
+{
+    orion_gps_info_t g;
+    o->gps->info(&g);
+    lua_createtable(L, 0, 24);
+    lua_pushboolean(L, g.on);              lua_setfield(L, -2, "on");
+    lua_pushinteger(L, g.on_s);            lua_setfield(L, -2, "on_s");
+    lua_pushinteger(L, (lua_Integer)g.bytes);     lua_setfield(L, -2, "bytes");
+    lua_pushinteger(L, (lua_Integer)g.sentences); lua_setfield(L, -2, "sentences");
+    lua_pushinteger(L, (lua_Integer)g.errors);    lua_setfield(L, -2, "errors");
+    if (g.quiet_ms >= 0) { lua_pushinteger(L, g.quiet_ms); lua_setfield(L, -2, "quiet_ms"); }
+    lua_pushboolean(L, g.fix);             lua_setfield(L, -2, "fix");
+    lua_pushinteger(L, g.mode);            lua_setfield(L, -2, "mode");
+    if (g.pos_ok)
+    {
+        lua_pushnumber(L, (lua_Number)g.lat_e7 / 1e7);  lua_setfield(L, -2, "lat");
+        lua_pushnumber(L, (lua_Number)g.lon_e7 / 1e7);  lua_setfield(L, -2, "lon");
+        lua_pushinteger(L, (lua_Integer)g.lat_e7);      lua_setfield(L, -2, "lat_e7");
+        lua_pushinteger(L, (lua_Integer)g.lon_e7);      lua_setfield(L, -2, "lon_e7");
+        lua_pushinteger(L, g.pos_age_s);                lua_setfield(L, -2, "age");
+    }
+    if (g.alt_ok)  { lua_pushnumber(L, (lua_Number)g.alt_dm / 10);  lua_setfield(L, -2, "alt"); }
+    lua_pushinteger(L, g.used);            lua_setfield(L, -2, "used");
+    lua_pushinteger(L, g.in_view);         lua_setfield(L, -2, "in_view");
+    if (g.hdop_ok) { lua_pushnumber(L, (lua_Number)g.hdop / 100);   lua_setfield(L, -2, "hdop"); }
+    if (g.utc_ok)
+    {
+        lua_createtable(L, 0, 6);
+        lua_pushinteger(L, g.year);  lua_setfield(L, -2, "year");
+        lua_pushinteger(L, g.month); lua_setfield(L, -2, "month");
+        lua_pushinteger(L, g.day);   lua_setfield(L, -2, "day");
+        lua_pushinteger(L, g.hour);  lua_setfield(L, -2, "hour");
+        lua_pushinteger(L, g.min);   lua_setfield(L, -2, "min");
+        lua_pushinteger(L, g.sec);   lua_setfield(L, -2, "sec");
+        lua_setfield(L, -2, "utc");
+    }
+    lua_pushinteger(L, g.signal);          lua_setfield(L, -2, "signal");
+    return 1;
+}
+
+static int l_gp_satellites(lua_State *L)
+{
+    orion_gps_sat_t s[24];
+    const int n = o->gps->satellites(s, 24);
+    lua_createtable(L, (n > 0) ? n : 0, 0);
+    for (int i = 0; i < n; i++)
+    {
+        char sys[2] = { s[i].sys, '\0' };
+        lua_createtable(L, 0, 3);
+        lua_pushstring(L, sys);       lua_setfield(L, -2, "sys");
+        lua_pushinteger(L, s[i].prn); lua_setfield(L, -2, "prn");
+        lua_pushinteger(L, s[i].snr); lua_setfield(L, -2, "snr");
+        lua_rawseti(L, -2, i + 1);
+    }
+    return 1;
+}
+
+/* --------------------------------------------------------------------------
+   orion.video (0.7.0): blocking playback, then the app redraws.
+   -------------------------------------------------------------------------- */
+static int l_vi_available(lua_State *L) { lua_pushboolean(L, o->video->available()); return 1; }
+
+static int l_vi_play(lua_State *L)
+{
+    const int r = o->video->play(luaL_checkstring(L, 1));
+    if (r >= 0) { lua_pushboolean(L, 1); return 1; }
+    lua_pushnil(L);
+    lua_pushstring(L, o->video->error());
+    return 2;
+}
+
+static int l_vi_stats(lua_State *L)
+{
+    int f = 0, ms = 0, sk = 0, g = 0;
+    o->video->stats(&f, &ms, &sk, &g);
+    lua_createtable(L, 0, 4);
+    lua_pushinteger(L, f);  lua_setfield(L, -2, "frames");
+    lua_pushinteger(L, ms); lua_setfield(L, -2, "ms");
+    lua_pushinteger(L, sk); lua_setfield(L, -2, "skipped");
+    lua_pushinteger(L, g);  lua_setfield(L, -2, "gaps");
+    return 1;
+}
+
+static const luaL_Reg VIDEO[] = {
+    {"available", l_vi_available}, {"play", l_vi_play}, {"stats", l_vi_stats},
+    {NULL, NULL}
+};
+
+static const luaL_Reg GPS[] = {
+    {"available", l_gp_available}, {"on", l_gp_on}, {"off", l_gp_off},
+    {"info", l_gp_info}, {"satellites", l_gp_satellites},
+    {NULL, NULL}
+};
+
+static const luaL_Reg MUSIC[] = {
+    {"set_queue", l_mu_set_queue}, {"add", l_mu_add}, {"clear", l_mu_clear},
+    {"play", l_mu_play}, {"pause", l_mu_pause}, {"resume", l_mu_resume},
+    {"toggle", l_mu_toggle}, {"stop", l_mu_stop}, {"next", l_mu_next},
+    {"prev", l_mu_prev}, {"info", l_mu_info}, {"path", l_mu_path},
+    {"levels", l_mu_levels}, {"spectrum", l_mu_spectrum},
     {NULL, NULL}
 };
 
@@ -1270,6 +1546,21 @@ static int l_set_fps(lua_State *Ls)
     return 0;
 }
 
+/* since 0.5.0; on an older firmware the fields are NULL and these do
+   nothing, which is the right fallback for both. */
+static int l_status_bar(lua_State *Ls)
+{
+    o->sys->status_bar(lua_toboolean(Ls, 1));
+    return 0;
+}
+
+static int l_sleep_after(lua_State *Ls)
+{
+    if (o->sys->sleep_after != NULL)
+        o->sys->sleep_after((int)luaL_checkinteger(Ls, 1));
+    return 0;
+}
+
 static int l_fps(lua_State *Ls)
 {
     lua_pushinteger(Ls, o->sys->fps());
@@ -1280,6 +1571,7 @@ static const luaL_Reg SYS[] = {
     {"ms", l_ms}, {"set_fps", l_set_fps}, {"fps", l_fps}, {"battery", l_battery}, {"is_charging", l_is_charging},
     {"alarm", l_alarm}, {"alarm_clear", l_alarm_clear}, {"alarms", l_alarms},
     {"date_time", l_date_time}, {"content_area", l_content_area},
+    {"status_bar", l_status_bar}, {"sleep_after", l_sleep_after},
     {"version", l_version}, {"exit", l_exit}, {"log", l_log},
     {NULL, NULL}
 };
@@ -1586,7 +1878,7 @@ static const luaL_Reg BLE[] = {
  */
 static void mesh_id(char *out, uint32_t num) { snprintf(out, 12, "!%08lx", (unsigned long)num); }
 
-static void mesh_nodo(lua_State *L, const orion_mesh_node_t *n)
+static void mesh_nodo(lua_State *L, const orion_mesh_node_t *n, bool pos)
 {
     char id[12];
 
@@ -1599,6 +1891,17 @@ static void mesh_nodo(lua_State *L, const orion_mesh_node_t *n)
     if (n->last_heard)   { lua_pushinteger(L, (lua_Integer)n->last_heard); lua_setfield(L, -2, "last_heard"); }
     if (n->hops >= 0)    { lua_pushinteger(L, n->hops);       lua_setfield(L, -2, "hops"); }
     if (n->battery >= 0) { lua_pushinteger(L, n->battery);    lua_setfield(L, -2, "battery"); }
+    if (o->version < 0x000800u) return;
+    if (n->heard_s >= 0) { lua_pushinteger(L, n->heard_s);    lua_setfield(L, -2, "heard"); }
+    /* Positions only when asked, and as integers only: 80 nodes are most
+       of a 128 KB heap, and only the map needs where they are. */
+    if (pos && n->pos_ok)
+    {
+        lua_pushinteger(L, n->lat_e7); lua_setfield(L, -2, "lat_e7");
+        lua_pushinteger(L, n->lon_e7); lua_setfield(L, -2, "lon_e7");
+        if (n->pos_age_s >= 0) { lua_pushinteger(L, n->pos_age_s); lua_setfield(L, -2, "pos_age"); }
+        lua_pushinteger(L, n->pos_err_m); lua_setfield(L, -2, "pos_err");
+    }
 }
 
 static int l_me_present(lua_State *L) { lua_pushboolean(L, o->mesh->present()); return 1; }
@@ -1626,7 +1929,7 @@ static int l_me_me(lua_State *L)
 
     if (!o->mesh->me(&n)) { lua_pushnil(L); return 1; }
     lua_newtable(L);
-    mesh_nodo(L, &n);
+    mesh_nodo(L, &n, true);
     return 1;
 }
 
@@ -1635,13 +1938,16 @@ static int l_me_nodes(lua_State *L)
     const int         tot = o->mesh->node_count();
     orion_mesh_node_t n;
     int               k = 0;
+    const bool        pos = lua_toboolean(L, 1);
 
-    lua_createtable(L, tot, 0);
+    lua_createtable(L, pos ? 0 : tot, 0);
     for (int i = 0; i < tot; i++)
     {
         if (!o->mesh->node(i, &n)) continue;
+        /* nodes(true): the map, which needs only those with a position */
+        if (pos && !n.pos_ok) continue;
         lua_newtable(L);
-        mesh_nodo(L, &n);
+        mesh_nodo(L, &n, pos);
         lua_rawseti(L, -2, ++k);
     }
     return 1;
@@ -1744,7 +2050,7 @@ static int l_me_receive(lua_State *L)
         /* the node as it is now, found by number */
         for (int i = 0; i < o->mesh->node_count(); i++)
         {
-            if (o->mesh->node(i, &n) && (n.num == e.from)) { mesh_nodo(L, &n); break; }
+            if (o->mesh->node(i, &n) && (n.num == e.from)) { mesh_nodo(L, &n, true); break; }
         }
     }
     return 1;
@@ -1763,6 +2069,8 @@ static int l_me_position(lua_State *L)
     lua_newtable(L);
     lua_pushnumber(L, (lua_Number)p.lat_e7 / 1e7);  lua_setfield(L, -2, "lat");
     lua_pushnumber(L, (lua_Number)p.lon_e7 / 1e7);  lua_setfield(L, -2, "lon");
+    lua_pushinteger(L, p.lat_e7);                   lua_setfield(L, -2, "lat_e7");
+    lua_pushinteger(L, p.lon_e7);                   lua_setfield(L, -2, "lon_e7");
     if (p.alt_ok)        { lua_pushinteger(L, p.alt);  lua_setfield(L, -2, "alt"); }
     lua_pushstring(L, ((p.source >= 0) && (p.source <= 3)) ? SRC[p.source] : "unknown");
     lua_setfield(L, -2, "source");
@@ -1779,6 +2087,191 @@ static int l_me_keep_on(lua_State *L)
     if (o->mesh->keep_on != NULL) o->mesh->keep_on();
     return 0;
 }
+
+/* --- 0.8.0 ------------------------------------------------------------- */
+static int l_me_off(lua_State *L) { (void)L; o->mesh->off(); return 0; }
+static int l_me_changed(lua_State *L) { lua_pushinteger(L, (lua_Integer)(int32_t)o->mesh->changed()); return 1; }
+
+/* a conversation: (to [, channel]); to = nil means a channel */
+static void mesh_conv(lua_State *L, int idx, uint32_t *to, int *ch)
+{
+    *to = lua_isnoneornil(L, idx) ? ORION_MESH_BROADCAST : mesh_dest(L, idx);
+    *ch = (int)luaL_optinteger(L, idx + 1, 0);
+}
+
+static int l_me_messages(lua_State *L)
+{
+    static const char *const D[] = { "sent", "relayed", "delivered", "failed" };
+    static orion_mesh_msg_t m;           /* 500 bytes: not on the Lua stack */
+    const int tot = o->mesh->msg_count();
+    const int da  = (int)luaL_optinteger(L, 1, 1) - 1;
+    char      id[12];
+    int       k = 0;
+    /* messages(from, to, channel): only one conversation, filtered here so
+       that the other conversations' texts never reach the heap */
+    const bool filtro = (lua_gettop(L) >= 2);
+    uint32_t   conv_to = ORION_MESH_BROADCAST;
+    int        conv_ch = 0;
+
+    if (filtro)
+    {
+        if (!lua_isnoneornil(L, 2)) mesh_conv(L, 2, &conv_to, &conv_ch);
+        else conv_ch = (int)luaL_optinteger(L, 3, 0);
+    }
+    lua_createtable(L, filtro ? 0 : tot, 0);
+    for (int i = (da < 0) ? 0 : da; i < tot; i++)
+    {
+        if (!o->mesh->msg(i, &m)) continue;
+        if (filtro)
+        {
+            const bool mia = (conv_to == ORION_MESH_BROADCAST)
+                ? ((m.to == ORION_MESH_BROADCAST) && (m.channel == conv_ch))
+                : ((m.to != ORION_MESH_BROADCAST) && ((m.from == conv_to) || (m.to == conv_to)));
+            if (!mia) continue;
+        }
+        lua_createtable(L, 0, 12);
+        lua_pushinteger(L, (lua_Integer)(int32_t)m.from); lua_setfield(L, -2, "from");
+        mesh_id(id, m.from); lua_pushstring(L, id);       lua_setfield(L, -2, "from_id");
+        lua_pushinteger(L, (lua_Integer)(int32_t)m.to);   lua_setfield(L, -2, "to");
+        lua_pushinteger(L, (lua_Integer)(int32_t)m.id);   lua_setfield(L, -2, "id");
+        lua_pushinteger(L, m.channel);                    lua_setfield(L, -2, "channel");
+        lua_pushboolean(L, m.outgoing);                   lua_setfield(L, -2, "outgoing");
+        lua_pushboolean(L, m.read);                       lua_setfield(L, -2, "read");
+        if (m.outgoing)
+        {
+            lua_pushstring(L, ((m.delivery >= 0) && (m.delivery <= 3)) ? D[m.delivery] : "sent");
+            lua_setfield(L, -2, "delivery");
+            if (m.delivery == ORION_MESH_FAILED) { lua_pushinteger(L, m.error); lua_setfield(L, -2, "error"); }
+        }
+        if (m.utc) { lua_pushinteger(L, (lua_Integer)m.utc); lua_setfield(L, -2, "utc"); }
+        lua_pushinteger(L, (lua_Integer)m.age_s);         lua_setfield(L, -2, "age");
+        if (m.snr_ok) { lua_pushnumber(L, m.snr); lua_setfield(L, -2, "snr"); }
+        lua_pushstring(L, m.text);                        lua_setfield(L, -2, "text");
+        lua_rawseti(L, -2, ++k);
+    }
+    return 1;
+}
+
+/* The nodes we have a direct chat with, newest first: what the list of
+   conversations needs, without bringing every text into the heap. */
+static int l_me_conversations(lua_State *L)
+{
+    static orion_mesh_msg_t m;
+    orion_mesh_node_t io;
+    uint32_t  visti[32];
+    int       n = 0;
+    const uint32_t me = o->mesh->me(&io) ? io.num : 0U;
+
+    lua_newtable(L);
+    for (int i = o->mesh->msg_count() - 1; (i >= 0) && (n < 32); i--)
+    {
+        if (!o->mesh->msg(i, &m) || (m.to == ORION_MESH_BROADCAST)) continue;
+        const uint32_t chi = m.outgoing ? m.to : m.from;
+        bool gia = (chi == 0U) || (chi == me);
+        for (int j = 0; (j < n) && !gia; j++) gia = (visti[j] == chi);
+        if (gia) continue;
+        visti[n++] = chi;
+        lua_pushinteger(L, (lua_Integer)(int32_t)chi);
+        lua_rawseti(L, -2, n);
+    }
+    return 1;
+}
+
+/* One node by number or "!id", or nil: the chat needs the names of those
+   who write, not 80 tables. */
+static int l_me_node(lua_State *L)
+{
+    const uint32_t    num = mesh_dest(L, 1);
+    orion_mesh_node_t n;
+
+    for (int i = o->mesh->node_count() - 1; i >= 0; i--)
+    {
+        if (o->mesh->node(i, &n) && (n.num == num))
+        {
+            lua_newtable(L);
+            mesh_nodo(L, &n, true);
+            return 1;
+        }
+    }
+    lua_pushnil(L);
+    return 1;
+}
+
+/* How many nodes were heard in the last `s` seconds (us excluded). */
+static int l_me_heard(lua_State *L)
+{
+    const int         s = (int)luaL_checkinteger(L, 1);
+    orion_mesh_node_t n, io;
+    const uint32_t    me = o->mesh->me(&io) ? io.num : 0U;
+    int               k = 0;
+
+    for (int i = o->mesh->node_count() - 1; i >= 0; i--)
+    {
+        if (o->mesh->node(i, &n) && (n.num != me) && (n.heard_s >= 0) && (n.heard_s <= s)) k++;
+    }
+    lua_pushinteger(L, k);
+    return 1;
+}
+
+static int l_me_unread(lua_State *L)
+{
+    uint32_t to = 0U; int ch = 0;
+    if (!lua_isnoneornil(L, 1)) mesh_conv(L, 1, &to, &ch);
+    else if (!lua_isnoneornil(L, 2)) { to = ORION_MESH_BROADCAST; ch = (int)luaL_checkinteger(L, 2); }
+    lua_pushinteger(L, o->mesh->unread(to, ch));
+    return 1;
+}
+
+static int l_me_mark_read(lua_State *L)
+{
+    uint32_t to; int ch;
+    mesh_conv(L, 1, &to, &ch);
+    o->mesh->mark_read(to, ch);
+    return 0;
+}
+
+static int l_me_radio(lua_State *L)
+{
+    orion_mesh_radio_t r;
+    if (!o->mesh->radio(&r)) { lua_pushnil(L); return 1; }
+    lua_createtable(L, 0, 9);
+    lua_pushboolean(L, r.known);        lua_setfield(L, -2, "known");
+    lua_pushstring(L, r.region);        lua_setfield(L, -2, "region");
+    lua_pushstring(L, r.preset);        lua_setfield(L, -2, "preset");
+    lua_pushboolean(L, r.region_unset); lua_setfield(L, -2, "region_unset");
+    lua_pushinteger(L, r.hop);          lua_setfield(L, -2, "hop");
+    lua_pushboolean(L, r.tx);           lua_setfield(L, -2, "tx");
+    if (r.ble_known) { lua_pushboolean(L, r.ble_on); lua_setfield(L, -2, "bluetooth"); }
+    lua_pushstring(L, r.firmware);      lua_setfield(L, -2, "firmware");
+    return 1;
+}
+
+static int l_me_set_hop(lua_State *L)
+{
+    const int h = (int)luaL_checkinteger(L, 1);
+    luaL_argcheck(L, (h >= 1) && (h <= 7), 1, "hop 1..7");
+    lua_pushboolean(L, o->mesh->set_hop(h));
+    return 1;
+}
+
+static int l_me_set_bluetooth(lua_State *L)
+{
+    lua_pushboolean(L, o->mesh->set_bluetooth(lua_toboolean(L, 1)));
+    return 1;
+}
+
+static int l_me_sound(lua_State *L)
+{
+    lua_pushboolean(L, o->mesh->sound(lua_isnoneornil(L, 1) ? -1 : (lua_toboolean(L, 1) ? 1 : 0)));
+    return 1;
+}
+
+static const luaL_Reg MESH8[] = {
+    {"off", l_me_off}, {"changed", l_me_changed}, {"messages", l_me_messages}, {"conversations", l_me_conversations}, {"node", l_me_node}, {"heard", l_me_heard},
+    {"unread", l_me_unread}, {"mark_read", l_me_mark_read}, {"radio", l_me_radio},
+    {"set_hop", l_me_set_hop}, {"set_bluetooth", l_me_set_bluetooth}, {"sound", l_me_sound},
+    {NULL, NULL}
+};
 
 static const luaL_Reg MESH[] = {
     {"present", l_me_present}, {"state", l_me_state}, {"on", l_me_on},
@@ -1860,6 +2353,12 @@ static int l_lo_status(lua_State *L)
     lua_pushstring(L, USCITE[(st.output >= 0 && st.output <= 2) ? st.output : 0]);
     lua_setfield(L, -2, "output");
     lo_campo_i(L, "latency", st.latency / 48);
+    lo_campo_i(L, "bar", st.bar);
+    lo_campo_i(L, "beat", st.beat);
+    lo_campo_i(L, "beats", st.beats);
+    lo_campo_i(L, "phase", st.phase);
+    lo_campo_i(L, "armed", st.armed + 1);              /* 0 = none */
+    lo_campo_b(L, "stopping", st.stopping);
 
     if (lua_getfield(L, -1, "tracks") != LUA_TTABLE)
     {
@@ -1899,13 +2398,31 @@ static int l_lo_status(lua_State *L)
     return 1;
 }
 
+/* the looper 2: tempo(bpm, beats, bars, count_in), click(mode, vol),
+   arm(track, threshold), stop(at_end), merge(dst, src), save(path), load(path) */
+static int l_lo_tempo(lua_State *L)
+{
+    const double bpm = luaL_optnumber(L, 1, 0);
+    return lo_esito(L, o->looper->tempo((int)(bpm * 10.0 + 0.5), (int)luaL_optinteger(L, 2, 4),
+                                        (int)luaL_optinteger(L, 3, 0), lua_isnoneornil(L, 4) || lua_toboolean(L, 4)));
+}
+static int l_lo_click(lua_State *L) { o->looper->click((int)luaL_checkinteger(L, 1), (int)luaL_optinteger(L, 2, 60)); return 0; }
+static int l_lo_arm(lua_State *L)   { return lo_esito(L, o->looper->arm(lo_track(L, 1), (int)luaL_optinteger(L, 2, 60))); }
+static int l_lo_stop2(lua_State *L) { o->looper->stop(lua_toboolean(L, 1)); return 0; }
+static int l_lo_merge(lua_State *L) { return lo_esito(L, o->looper->merge(lo_track(L, 1), lo_track(L, 2))); }
+static int l_lo_save(lua_State *L)  { return lo_esito(L, o->looper->save(luaL_checkstring(L, 1))); }
+static int l_lo_load(lua_State *L)  { return lo_esito(L, o->looper->load(luaL_checkstring(L, 1))); }
+
 static const luaL_Reg LOOPER[] = {
     {"open", l_lo_open}, {"close", l_lo_close}, {"record", l_lo_record},
     {"stop_record", l_lo_stop}, {"play", l_lo_play}, {"volume", l_lo_volume},
     {"mute", l_lo_mute}, {"undo", l_lo_undo}, {"clear", l_lo_clear},
     {"latency", l_lo_latency}, {"status", l_lo_status},
+    {"tempo", l_lo_tempo}, {"click", l_lo_click}, {"arm", l_lo_arm}, {"stop", l_lo_stop2},
+    {"merge", l_lo_merge}, {"save", l_lo_save}, {"load", l_lo_load},
     {NULL, NULL}
 };
+
 
 void orion_lua_bind(lua_State *L, const orion_api_t *api)
 {
@@ -1930,7 +2447,16 @@ void orion_lua_bind(lua_State *L, const orion_api_t *api)
     if (api->i2c    != NULL) tabella(L, "i2c",    I2C);
     if (api->ble    != NULL) tabella(L, "ble",    BLE);
     if ((api->version >= 0x000300u) && (api->mesh != NULL)) tabella(L, "mesh", MESH);
+    if ((api->version >= 0x000800u) && (api->mesh != NULL))
+    {
+        lua_getfield(L, -1, "mesh");
+        luaL_setfuncs(L, MESH8, 0);
+        lua_pop(L, 1);
+    }
     if ((api->version >= 0x000400u) && (api->looper != NULL)) tabella(L, "looper", LOOPER);
+    if ((api->version >= 0x000600u) && (api->music != NULL)) tabella(L, "music", MUSIC);
+    if ((api->version >= 0x000700u) && (api->gps   != NULL)) tabella(L, "gps",   GPS);
+    if ((api->version >= 0x000700u) && (api->video != NULL)) tabella(L, "video", VIDEO);
 
     /* File objects: methods in a metatable; __gc closes forgotten files
        (the firmware closes them on exit as well). */
@@ -1969,6 +2495,9 @@ void orion_lua_bind(lua_State *L, const orion_api_t *api)
 
     lua_pushinteger(L, ORION_WHITE);     lua_setfield(L, -2, "WHITE");
     lua_pushinteger(L, ORION_BLACK);     lua_setfield(L, -2, "BLACK");
+    lua_pushinteger(L, ORION_BLIT_INK);    lua_setfield(L, -2, "BLIT_INK");
+    lua_pushinteger(L, ORION_BLIT_OPAQUE); lua_setfield(L, -2, "BLIT_OPAQUE");
+    lua_pushinteger(L, ORION_BLIT_PANEL);  lua_setfield(L, -2, "BLIT_PANEL");
     lua_pushinteger(L, ORION_SCREEN_W);  lua_setfield(L, -2, "W");
     lua_pushinteger(L, ORION_SCREEN_H);  lua_setfield(L, -2, "H");
 

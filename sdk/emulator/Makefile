@@ -16,10 +16,11 @@ RUNTIME := \
   $(RT)/src/orion_looper.c   \
   $(RT)/src/app_lua.c        \
   $(RT)/src/app_host.c       \
+  $(RT)/src/orion_music.c    \
   $(RT)/src/bitmap_fonts.c
 
 EMU := emu_main.c emu_lcd.c emu_hw.c emu_fs.c emu_audio.c emu_math.c emu_serial.c \
-       emu_j4.c emu_ble.c emu_mesh.c
+       emu_j4.c emu_ble.c emu_mesh.c emu_gps.c emu_video.c
 
 CFLAGS := -std=gnu11 -O1 -g -Wall \
           -Ishim -I$(RT)/inc -I$(LUA) \

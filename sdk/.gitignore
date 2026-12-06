@@ -13,3 +13,4 @@ emulator/card/apps/data/
 emulator/web/dist/
 # alarms the example apps set in the emulator
 emulator/card/apps/alarms.tsv
+tools/luacomp

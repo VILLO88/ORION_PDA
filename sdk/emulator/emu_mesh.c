@@ -41,16 +41,18 @@ uint32_t HAL_GetTick(void);                     /* emu_hw.c */
 #define CODA      8
 #define ATTESE    16
 
-typedef struct { uint32_t num; const char *lungo, *corto; float snr; int hops, batt; } nodo_t;
+/* dlat/dlon: metres from us, north and east; heard: seconds ago */
+typedef struct { uint32_t num; const char *lungo, *corto; float snr; int hops, batt;
+                 int dn, de, heard; } nodo_t;
 
 static const nodo_t NODI[] = {
-    { IO,          "ORION emulator",     "ORIO",   0.0f, 0, 101 },
-    { 0x0A0B0C0Du, "Matteo Villani",     "MV",     6.5f, 0,  87 },
-    { 0x1B2C3D4Eu, "Rifugio Città",      "RIFU",  -3.25f, 1, 64 },
-    { 0x22334455u, "Giulia",             "GIU",    9.0f, 0,  92 },
-    { 0x33445566u, "Ponte radio Monte",  "PNT",  -11.5f, 2, 101 },
-    { 0x44556677u, "Base camp",          "BASE",   2.0f, 1,  40 },
-    { LONT,        "Nodo lontanissimo",  "LONT", -17.0f, 3,  15 },
+    { IO,          "ORION emulator",     "ORIO",   0.0f, 0, 101,     0,     0,     0 },
+    { 0x0A0B0C0Du, "Matteo Villani",     "MV",     6.5f, 0,  87,   350,  -420,    40 },
+    { 0x1B2C3D4Eu, "Rifugio Città",      "RIFU",  -3.25f, 1, 64,  2100,  1800,   600 },
+    { 0x22334455u, "Giulia",             "GIU",    9.0f, 0,  92,  -120,   260,    15 },
+    { 0x33445566u, "Ponte radio Monte",  "PNT",  -11.5f, 2, 101,  5200, -3900,  1500 },
+    { 0x44556677u, "Base camp",          "BASE",   2.0f, 1,  40, -1400,  -900,  5400 },
+    { LONT,        "Nodo lontanissimo",  "LONT", -17.0f, 3,  15, 14000,  9000, 30000 },
 };
 #define N_NODI ((int)(sizeof NODI / sizeof NODI[0]))
 
@@ -72,6 +74,38 @@ static int coda_ini, coda_n, persi;
 /* events due later: acks and replies */
 typedef struct { bool viva; uint32_t quando; orion_mesh_event_t ev; } attesa_t;
 static attesa_t attese[ATTESE];
+
+/* the history the service keeps (0.8.0): 64 messages, every conversation */
+#define STORIA 64
+static orion_mesh_msg_t storia[STORIA];
+static int      storia_n;
+static uint32_t storia_ms[STORIA];
+static uint32_t cambio = 1u;
+static int      hop = 3;
+static bool     ble_on = false, suono = true;
+
+static void ricorda(uint32_t da, uint32_t a, uint32_t id, int ch, bool uscita, const char *t, float snr)
+{
+    if (storia_n == STORIA) {
+        memmove(&storia[0], &storia[1], sizeof storia[0] * (STORIA - 1));
+        memmove(&storia_ms[0], &storia_ms[1], sizeof storia_ms[0] * (STORIA - 1));
+        storia_n--;
+    }
+    orion_mesh_msg_t *m = &storia[storia_n];
+    memset(m, 0, sizeof *m);
+    m->from = da; m->to = a; m->id = id; m->channel = ch; m->outgoing = uscita;
+    m->read = uscita; m->snr = snr; m->snr_ok = !uscita;
+    snprintf(m->text, sizeof m->text, "%s", t);
+    storia_ms[storia_n] = HAL_GetTick();
+    storia_n++;
+    cambio++;
+}
+
+static bool in_conv(const orion_mesh_msg_t *m, uint32_t to, int ch)
+{
+    if (to == ORION_MESH_BROADCAST) return (m->to == ORION_MESH_BROADCAST) && (m->channel == ch);
+    return (m->to != ORION_MESH_BROADCAST) && ((m->from == to) || (m->to == to));
+}
 
 static bool assente(void)
 {
@@ -101,6 +135,7 @@ static void testo(uint32_t da, uint32_t a, int ch, const char *t)
     e.type = ORION_MESH_EV_TEXT; e.from = da; e.to = a; e.channel = ch; e.id = prossimo_id++;
     e.snr = (float)(rand() % 25 - 15); e.snr_ok = true;
     snprintf(e.text, sizeof e.text, "%s", t);
+    ricorda(da, a, e.id, ch, false, t, e.snr);
     accoda(&e);
 }
 
@@ -117,7 +152,17 @@ static void avanza(void)
     if (stato != ORION_MESH_READY) return;
 
     for (int i = 0; i < ATTESE; i++)
-        if (attese[i].viva && ((int32_t)(ora - attese[i].quando) >= 0)) { attese[i].viva = false; accoda(&attese[i].ev); }
+        if (attese[i].viva && ((int32_t)(ora - attese[i].quando) >= 0)) {
+            const orion_mesh_event_t *e = &attese[i].ev;
+            attese[i].viva = false;
+            if (e->type == ORION_MESH_EV_ACK) {
+                for (int k = 0; k < storia_n; k++)
+                    if (storia[k].outgoing && (storia[k].id == e->id) && (storia[k].delivery < e->delivery || e->delivery == ORION_MESH_FAILED)) { storia[k].delivery = e->delivery; cambio++; }
+            } else if (e->type == ORION_MESH_EV_TEXT) {
+                ricorda(e->from, e->to, e->id, e->channel, false, e->text, e->snr);
+            }
+            accoda(e);
+        }
 
     if ((int32_t)(ora - prossimo_ms) >= 0) {
         const nodo_t *n = &NODI[1 + rand() % (N_NODI - 2)];
@@ -152,6 +197,16 @@ static void copia(const nodo_t *n, orion_mesh_node_t *o)
     snprintf(o->short_name, sizeof o->short_name, "%s", n->corto);
     o->snr = n->snr; o->snr_ok = (n->num != IO);
     o->hops = n->hops; o->battery = n->batt;
+    o->heard_s = (n->num == IO) ? 0 : n->heard;
+    {
+        /* around the simulated GPS point (the Colosseum): 1e-7 deg ~ 1.1 cm
+           north, ~0.83 cm east at that latitude */
+        o->pos_ok = true;
+        o->lat_e7 = 418902780 + n->dn * 90;
+        o->lon_e7 = 124922220 + n->de * 120;
+        o->pos_age_s = n->heard + 30;
+        o->pos_err_m = (n->num == 0x33445566u) ? 1400 : 0;
+    }
 }
 
 static bool m_me(orion_mesh_node_t *o)
@@ -188,6 +243,11 @@ static orion_result_t m_send(const char *utf8, int n, uint32_t to, int ch, bool 
     if (stato != ORION_MESH_READY) return ORION_ERR_NOT_FOUND;
     if (ha_tx && ((ora - ultimo_tx_ms) < 2100u)) return ORION_ERR_BUSY;
     ultimo_tx_ms = ora; ha_tx = true;
+    {
+        char t[ORION_MESH_TEXT_MAX + 1];
+        snprintf(t, sizeof t, "%.*s", n, utf8);
+        ricorda(IO, to, prossimo_id, ch, true, t, 0.0f);
+    }
 
     if (id != NULL) *id = prossimo_id;
     printf("mesh-> %s%08lx ch%d: %.*s\n", (to == ORION_MESH_BROADCAST) ? "all " : "!",
@@ -262,6 +322,58 @@ static void m_keep_on(void)
     accesa_da_app = false;
 }
 
+/* --- 0.8.0 --- */
+static void m_off(void)
+{
+    if (stato != ORION_MESH_OFF) printf("mesh: orderly shutdown (10 s on the device)\n");
+    stato = ORION_MESH_OFF; accesa_da_app = false; cambio++;
+}
+static uint32_t m_changed(void) { avanza(); return cambio + (uint32_t)stato; }
+static int  m_msg_count(void) { avanza(); return storia_n; }
+static bool m_msg(int i, orion_mesh_msg_t *o)
+{
+    if ((i < 0) || (i >= storia_n)) return false;
+    *o = storia[i];
+    o->age_s = (HAL_GetTick() - storia_ms[i]) / 1000u;
+    return true;
+}
+static int m_unread(uint32_t to, int ch)
+{
+    int n = 0;
+    for (int i = 0; i < storia_n; i++)
+        if (!storia[i].read && ((to == 0u) || in_conv(&storia[i], to, ch))) n++;
+    return n;
+}
+static void m_mark_read(uint32_t to, int ch)
+{
+    for (int i = 0; i < storia_n; i++)
+        if (!storia[i].read && in_conv(&storia[i], to, ch)) { storia[i].read = true; cambio++; }
+}
+static bool m_radio(orion_mesh_radio_t *r)
+{
+    memset(r, 0, sizeof *r);
+    if (stato != ORION_MESH_READY) return false;
+    r->known = true; r->hop = hop; r->tx = true;
+    snprintf(r->region, sizeof r->region, "EU_868");
+    snprintf(r->preset, sizeof r->preset, "LONG_FAST");
+    r->ble_known = true; r->ble_on = ble_on;
+    snprintf(r->firmware, sizeof r->firmware, "2.5.20 (simulated)");
+    return true;
+}
+static bool m_set_hop(int h)
+{
+    if (stato != ORION_MESH_READY) return false;
+    hop = h; cambio++; printf("mesh: hop limit %d\n", h); return true;
+}
+static bool m_set_bluetooth(bool on)
+{
+    if (stato != ORION_MESH_READY) return false;
+    ble_on = on; printf("mesh: node Bluetooth %s, node restarts\n", on ? "on" : "off");
+    stato = ORION_MESH_CONNECTING; pronto_ms = HAL_GetTick() + 1500u; cambio++;
+    return true;
+}
+static bool m_sound(int set) { if (set >= 0) suono = (set != 0); return suono; }
+
 static void m_close(void)
 {
     coda_aperta = false;
@@ -274,4 +386,7 @@ const orion_mesh_t ORION_MESH = {
     .node_count = m_node_count, .node = m_node, .channel = m_channel,
     .send = m_send, .receive = m_receive, .lost = m_lost, .close = m_close,
     .position = m_position, .keep_on = m_keep_on,
+    .off = m_off, .changed = m_changed, .msg_count = m_msg_count, .msg = m_msg,
+    .unread = m_unread, .mark_read = m_mark_read, .radio = m_radio,
+    .set_hop = m_set_hop, .set_bluetooth = m_set_bluetooth, .sound = m_sound,
 };

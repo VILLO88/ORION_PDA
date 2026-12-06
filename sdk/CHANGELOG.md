@@ -4,6 +4,41 @@ Le correzioni che prima stavano in mezzo alle pagine ("fino al 16 settembre non
 era vero…") sono qui. Le pagine descrivono come funziona adesso; per sapere se un
 comportamento dipende dalla versione del firmware, guarda questo elenco.
 
+## 6 dicembre 2026 · le app di sistema sono app Lua (API dalla 0.5.0 alla 0.8.0, firmware V3 0.30)
+
+Dal firmware V3 0.30 Musica, Registratore, Ebook, Calendario, Video, Mesh e GPS
+non sono più dentro il firmware: sono app Lua sulla card, come le tue. Nel
+firmware restano Note, Settings e il menu del tasto MENU. Le app sono in
+`examples/system/` e si installano dallo store (Orion Companion 0.14.0, sezione
+**System apps**). Per modificarne una, copiala con un altro nome: lo spiega la
+testa di `music.lua`.
+
+Per farle è cresciuta l'API, e ogni funzione nuova è aperta a tutte le app:
+
+- **API 0.5.0.** `orion.sys.status_bar(true)`: la barra di stato del sistema in
+  alto, disegnata dal firmware. `orion.sys.sleep_after(ms)`: il dispositivo dorme
+  (circa 2 mA) mentre la tua app aspetta un tasto. `orion.gfx.blit(x, y, w, h,
+  data, mode)`: un'immagine a 1 bit da una stringa, copiata una riga alla volta
+  nel firmware.
+- **API 0.6.0.** `orion.music`: una coda di brani suonata dal sistema, che va
+  avanti anche dopo che l'app si è chiusa; mentre suona, PLAY, PLAY- e PLAY+ sono
+  del sistema. `orion.mic.rec_auto` e `orion.mic.rec_info`: una registrazione come
+  quella del registratore, che anche lei continua dopo la chiusura dell'app.
+- **API 0.7.0.** `orion.gps` (il GPS sulle schede senza radio) e `orion.video` (il
+  lettore video del firmware, con pausa e salti di 10 s e di un minuto).
+- **API 0.8.0.** `orion.mesh` legge la storia del servizio radio: conversazioni,
+  non letti, segni di consegna, nodi con la posizione, impostazioni del nodo (hop
+  limit, Bluetooth, il bip).
+- **`tools/luacomp`** compila un modulo in bytecode sul PC e scrive un `.stamp` con
+  la dimensione del sorgente. Le app grandi (Musica, Mesh) caricano il bytecode, e
+  se il sorgente è cambiato senza rifare `luacomp` lo dicono, invece di compilarlo
+  sulla scheda e finire la memoria più tardi.
+- **Corretto.** La coda dei tasti delle app ne teneva 4: premendo in fretta il
+  quinto si perdeva. Ora ne tiene 16. Un nome di file con `..` dentro
+  (`03 S.S.S..mp3`) veniva rifiutato come se uscisse dalla sandbox. Le date dei
+  file in `orion.fs.list` avevano un'unità diversa sul dispositivo e
+  nell'emulatore: ora sono secondi dal 2000 in tutti e due.
+
 ## 3 dicembre 2026 · nome, descrizione e icona nel launcher
 
 - **Il launcher mostra le app a griglia, con un'icona** (firmware V3 0.19), e

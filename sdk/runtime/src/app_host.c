@@ -14,10 +14,15 @@
 #include "sharp_ls032.h"
 #include "usb_cdc.h"
 #include "ui.h"
+#include "orion_music.h"
 #include <string.h>
 
 #define APP_MAX        8U
-#define CODA_EVENTI    8U
+/* Key events (press AND release) waiting for update(). An app at 10 fps
+   drains them every 100 ms: with 8, four keys typed inside one frame
+   pushed the oldest out (seen on 5/12/2026 with `key` on the console).
+   32 events are 16 keys, 96 bytes. */
+#define CODA_EVENTI    32U
 
 static const app_iface_t *elenco[APP_MAX];
 static uint8_t            n_app = 0U;
@@ -45,6 +50,13 @@ static char arg_corrente[96] = {0};
  * over goes to the main loop (audio, recorder, panel).
  */
 static uint32_t fps_periodo = 0U;    /* 0 = as fast as possible */
+static uint32_t sonno_ms    = 0U;    /* orion.sys.sleep_after(), 0 = never */
+static bool     barra       = false; /* orion.sys.status_bar()            */
+
+void     app_host_set_sonno(uint32_t ms) { sonno_ms = ms; }
+uint32_t app_host_sonno_ms(void)         { return (corrente != NULL) ? sonno_ms : 0U; }
+void     app_host_set_barra(bool on)     { barra = on; }
+bool     app_host_barra(void)            { return (corrente != NULL) && barra; }
 static uint32_t fps_prossimo = 0U;
 static uint32_t fps_conteggio = 0U, fps_finestra = 0U, fps_misurato = 0U;
 
@@ -115,6 +127,10 @@ bool app_host_avvia_arg(const char *id, const char *arg)
                      arg_corrente[sizeof arg_corrente - 1U] = '\0'; }
   else             { arg_corrente[0] = '\0'; }
 
+  /* An app that failed init() left no close() behind to reset these. */
+  sonno_ms = 0U;
+  barra    = false;
+
   if ((app->init != NULL) && !app->init(orion_api())) return false;
 
   corrente       = app;
@@ -156,12 +172,16 @@ static void chiudi(const char *perche)
   if (orion_api()->ble    != NULL) orion_api()->ble->close();
   /* Stop the app's mesh queue, and switch the radio off if the app did. */
   if (orion_api()->mesh   != NULL) orion_api()->mesh->close();
+  /* And the GPS, if the app switched it on: 30 mA and no sleep otherwise. */
+  if ((orion_api()->version >= 0x000700u) && (orion_api()->gps != NULL)) orion_api()->gps->close();
 
   /* Free the app's memory here, whatever the app did. */
   orion_mem_reset();
 
-  /* the next app starts with the default pace */
+  /* the next app starts with the default pace, awake and without a bar */
   fps_periodo = 0U;
+  sonno_ms    = 0U;
+  barra       = false;
   corrente = NULL;
   coda_svuota();
 
@@ -205,6 +225,12 @@ void app_host_update(void)
     /* A key counts as activity, so the panel does not switch off while an
        app runs. A key that only woke the panel stops here. */
     if (app_power_activity()) continue;
+
+    /* Volume always, and the media keys while the music queue is active,
+       belong to the system: with an album playing behind an ebook, PLAY
+       must pause it, not reach the reader. */
+    if (orion_volume_tasto(ev.code, ev.pressed)) continue;
+    if (orion_music_key(ev.code, ev.pressed))    continue;
 
     if (ev.code == KEY_MENU)
     {
@@ -271,6 +297,10 @@ void app_host_update(void)
 
   /* --- the app --- */
   if (corrente->update != NULL) corrente->update();
+
+  /* The status bar the app asked for: clock, battery and icons move while
+     the UI is stopped. Transmits only on a change, as for the launcher. */
+  if (barra && (corrente != NULL)) ui_barra_stato_servizio();
 
   if (uscita_chiesta) chiudi("requested by the app");
 }

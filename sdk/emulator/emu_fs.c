@@ -4,6 +4,7 @@
  *        device (data/ and shared/, no absolute paths, no `..`).
  */
 #include "orion_api.h"
+#include "orion_fs.h"
 #include "emu_hw.h"
 
 #include <stdio.h>
@@ -12,6 +13,21 @@
 #include <sys/stat.h>
 #include <dirent.h>
 #include <errno.h>
+#include <time.h>
+#include <stdint.h>
+
+/* Seconds since 1 January 2000, local time: what the API promises for
+   `modified` (files.md). The same function as the device's orion_fs.c. */
+static uint32_t secondi_dal_2000(unsigned y, unsigned mo, unsigned d,
+                                 unsigned h, unsigned mi, unsigned s)
+{
+    static const uint16_t prima[12] = { 0, 31, 59, 90, 120, 151, 181, 212, 243, 273, 304, 334 };
+    if ((y < 2000U) || (mo < 1U) || (mo > 12U) || (d < 1U)) return 0U;
+    const unsigned a = y - 2000U;
+    uint32_t giorni = (uint32_t)a * 365U + (a + 3U) / 4U + prima[mo - 1U] + (d - 1U);
+    if (((a % 4U) == 0U) && (mo > 2U)) giorni++;
+    return giorni * 86400U + h * 3600U + mi * 60U + s;
+}
 
 #ifdef _WIN32
 /* Windows' mkdir() has no mode argument. Forward slashes in paths are fine. */
@@ -45,11 +61,11 @@ static void mkdir_p(const char *path)
     }
 }
 
-/* Turns an app path into a PC path, or fails. The `..` check looks at the
-   whole path. */
+/* Turns an app path into a PC path, or fails. The `..` check looks at
+   every component, the same function as the device. */
 static bool risolvi(const char *in, char *out, size_t n)
 {
-    if ((in == NULL) || (strstr(in, "..") != NULL)) return false;
+    if ((in == NULL) || orion_fs_risale(in)) return false;
 
     if (strncmp(in, "data/", 5) == 0)
     {
@@ -192,7 +208,19 @@ static bool fs_list(const char *dir, int i, orion_entry_t *out)
         out->name     = nome_ultimo;
         out->is_dir   = (stat(full, &st) == 0) && ((st.st_mode & S_IFDIR) != 0);
         out->size     = (stat(full, &st) == 0) ? (int)st.st_size : 0;
-        out->modified = (stat(full, &st) == 0) ? (uint32_t)st.st_mtime : 0u;
+        out->modified = 0u;
+        if (stat(full, &st) == 0)
+        {
+            /* Seconds since 2000 in local time, as the device (whose FAT
+               dates are local): a Unix time here and a packed FAT date there
+               meant an app could decode neither. */
+            time_t t = st.st_mtime;
+            struct tm *lt = localtime(&t);
+            if ((lt != NULL) && (lt->tm_year >= 100))
+                out->modified = secondi_dal_2000((unsigned)lt->tm_year + 1900u, (unsigned)lt->tm_mon + 1u,
+                                                 (unsigned)lt->tm_mday, (unsigned)lt->tm_hour,
+                                                 (unsigned)lt->tm_min, (unsigned)lt->tm_sec);
+        }
         closedir(d);
         return true;
     }

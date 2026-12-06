@@ -29,4 +29,27 @@ void orion_fs_chiudi_tutto(void);
  *  it too, so playing a file cannot escape the sandbox. */
 bool orion_fs_traduci(const char *in, char *out, unsigned n, bool per_scrivere);
 
+/** True if a component of `p` is made only of dots and spaces with at least
+ *  two dots: `..`, `...`, `. .`. FatFs reads `..` as the folder above and
+ *  trims trailing dots and spaces, so these are the only components that
+ *  can climb out of the sandbox. A dot pair inside a name
+ *  (`03 S.S.S..mp3`, a track on a real card) is harmless: refusing every
+ *  `..` substring made such files unreachable for every app. */
+static inline bool orion_fs_risale(const char *p)
+{
+    while (*p != '\0')
+    {
+        unsigned dots = 0U;
+        bool     altro = false;
+        for (; (*p != '\0') && (*p != '/') && (*p != '\\'); p++)
+        {
+            if (*p == '.')      dots++;
+            else if (*p != ' ') altro = true;
+        }
+        if (!altro && (dots >= 2U)) return true;
+        if (*p != '\0') p++;
+    }
+    return false;
+}
+
 #endif /* ORION_FS_H */

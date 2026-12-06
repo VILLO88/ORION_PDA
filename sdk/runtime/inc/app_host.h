@@ -51,6 +51,17 @@ void app_host_update(void);
 /** update() calls per second; 0 = as fast as possible. */
 void app_host_set_fps(int fps);
 
+/** orion.sys.sleep_after(): after `ms` without keys or presents the
+ *  firmware may put the device to sleep with this app open; 0 = never.
+ *  Back to 0 when the app closes. */
+void     app_host_set_sonno(uint32_t ms);
+uint32_t app_host_sonno_ms(void);
+
+/** orion.sys.status_bar(): the app keeps the system status bar at the top
+ *  (32 px). Back to false when the app closes. */
+void app_host_set_barra(bool on);
+bool app_host_barra(void);
+
 /** update() calls per second, measured. */
 int  app_host_fps(void);
 

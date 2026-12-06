@@ -9,6 +9,7 @@
 | `sound.py` | converts an audio file to a 48 kHz WAV for `sfx_load`, or synthesizes a simple effect |
 | `sound_library.py` | rebuilds the sounds in `../sounds/` from their recipes |
 | `lualint` | finds globals a script reads but never assigns: misspelled names and `local`s used above their declaration |
+| `luacomp` | compiles a module into bytecode for the device, without debug information, plus a `.stamp` with the source size: `luacomp in.lua out.luac` (see "Large apps" in the performance reference on orionpda.org/sdk). `make -C tools luacomp` |
 
 Run any Python tool with `-h` for its options. Usage is explained in the guide
 at [orionpda.org/sdk](https://orionpda.org/sdk) (chapters 3 and 5, and the

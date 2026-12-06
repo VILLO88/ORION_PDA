@@ -37,6 +37,7 @@ uint16_t sharp_lcd_text_width_font(const char *s, uint8_t scale,
 void     sharp_lcd_set_font(const bitmap_font_t *f);
 const bitmap_font_t *sharp_lcd_font(void);
 bool     sharp_lcd_refresh_async(void);
+bool     sharp_lcd_busy(void);            /* never: the emulator's transfers are instant */
 bool     sharp_lcd_refresh_area(uint16_t x, uint16_t y, uint16_t w, uint16_t h);
 uint16_t sharp_lcd_width(void);
 uint16_t sharp_lcd_height(void);

@@ -20,7 +20,7 @@
 #include <stdbool.h>
 #include <stddef.h>
 
-#define ORION_API_VERSION   0x000400u    /* 0.4.0 alarms, looper; 0.3.0 mesh; 0.2.0 gpio, i2c and ble */
+#define ORION_API_VERSION   0x000800u    /* 0.8.0 mesh history and node settings; 0.7.0 gps, video; 0.6.0 music queue, recorder info; 0.5.0 sleep_after, status bar, bitmap; 0.4.0 alarms, looper; 0.3.0 mesh; 0.2.0 gpio, i2c and ble */
 
 #define ORION_SCREEN_W     536
 #define ORION_SCREEN_H     336
@@ -103,7 +103,24 @@ typedef struct {
     /** Clipping rectangle for everything drawn from now on. */
     void (*set_clip)(int x, int y, int w, int h);
     void (*clear_clip)(void);
+
+    /* since 0.5.0 */
+    /**
+     * @brief Draws a 1-bit picture held in memory: rows of ceil(w/8) bytes,
+     *        most significant bit on the left.
+     * @param len  bytes in `data`; fewer than ceil(w/8) x h draws nothing
+     * @param mode ORION_BLIT_INK: 1 = black, 0 = left as it is;
+     *             ORION_BLIT_OPAQUE: 1 = black, 0 = white;
+     *             ORION_BLIT_PANEL: 1 = white, 0 = black (the panel's and the
+     *             Companion's convention: .pdar images, .obm files)
+     */
+    void (*blit)(int x, int y, int w, int h, const uint8_t *data, size_t len,
+                 int mode);
 } orion_gfx_t;
+
+#define ORION_BLIT_INK     0
+#define ORION_BLIT_OPAQUE  1
+#define ORION_BLIT_PANEL   2
 
 /* ==========================================================================
  *  Input
@@ -330,6 +347,18 @@ typedef struct {
     /** This app's alarms, `i` from 0 up; false at the end. Those already
      *  rung or past are not listed. */
     bool (*alarm_get)(int i, orion_alarm_t *out);
+
+    /* since 0.5.0 */
+    /**
+     * @brief Lets the device sleep (Stop 2, ~2 mA) while this app is open.
+     * @param ms after this long without keys and without a present(), the
+     *        firmware sleeps a second at a time; update() runs at each
+     *        wake-up and a key wakes at once. 0 (the default) = never.
+     *
+     * For apps that only wait for the user: a reader, a list. Not for an app
+     * that animates: its presents keep the timer from running out anyway.
+     */
+    void (*sleep_after)(int ms);
 } orion_sys_t;
 
 /* ==========================================================================
@@ -344,6 +373,22 @@ typedef enum {
     ORION_MIC_INTERNAL = 0,
     ORION_MIC_HEADSET  = 1
 } orion_mic_src_t;
+
+/** rec_info(): a recording goes on after the app closes, so an app opened
+ *  later must be able to find out about it. */
+typedef struct {
+    bool        recording;
+    int         elapsed_ms;
+    int         peak;          /* 0..32767, the last sixth of a second     */
+    int         lost;          /* buffer halves lost (167 ms holes): must be 0 */
+    int         clipped;       /* samples clipped by the sensitivity       */
+    int         gain;          /* sensitivity 0..4                         */
+    int         source;        /* orion_mic_src_t                          */
+    bool        headset;       /* a headset with a microphone is plugged in */
+    const char *file;          /* name only, "REC004.WAV"                  */
+    const char *status;        /* the firmware's words: "recording", errors */
+    int         errors;        /* microSD writes that failed: the file holds nothing */
+} orion_rec_info_t;
 
 typedef struct {
     /** Records a 48 kHz mono WAV file. */
@@ -369,6 +414,13 @@ typedef struct {
     /** Samples at the listen() rate, in blocks.
      *  @return frames stored, 0 if none were ready. */
     int (*read_pcm)(int16_t *buf, int frames);
+
+    /* since 0.6.0 */
+    /** Records with the system's name, /records/RECnnn.WAV, as the firmware
+     *  recorder and the quick menu do. */
+    orion_result_t (*rec_auto)(orion_mic_src_t src);
+    /** Everything about the recording in progress (or the last one). */
+    void (*rec_info)(orion_rec_info_t *out);
 } orion_mic_t;
 
 /* ==========================================================================
@@ -592,7 +644,42 @@ typedef struct {
     uint32_t last_heard;                  /* UTC seconds, 0 = unknown       */
     int      hops;                        /* -1 = unknown                   */
     int      battery;                     /* 0..100, 101 = powered, -1 = unknown */
+    /* since 0.8.0 */
+    int      heard_s;                     /* seconds since heard, -1 = unknown */
+    bool     pos_ok;
+    int32_t  lat_e7, lon_e7;              /* 1e-7 degrees, if pos_ok        */
+    int      pos_age_s;                   /* -1 = unknown                   */
+    int      pos_err_m;                   /* rounding of a public position, 0 = exact */
 } orion_mesh_node_t;
+
+/** A message of the history the service keeps in RAM (since 0.8.0): the
+ *  last 64 of all conversations together, reloaded from the microSD when
+ *  the radio turns on. 0 is the oldest. */
+typedef struct {
+    uint32_t from, to, id;
+    int      channel;
+    bool     outgoing;                    /* we sent it                     */
+    bool     read;
+    int      delivery;                    /* outgoing: orion_mesh_delivery_t */
+    int      error;                       /* routing error when FAILED      */
+    uint32_t utc;                         /* node's time, 0 = unknown       */
+    uint32_t age_s;                       /* since ORION stored it          */
+    float    snr;
+    bool     snr_ok;
+    char     text[ORION_MESH_TEXT_MAX * 2 + 1];   /* UTF-8                */
+} orion_mesh_msg_t;
+
+/** Our node's settings, as it sent them at the last connection. */
+typedef struct {
+    bool known;                           /* LoRa config received           */
+    char region[16];                      /* "EU_868"; "UNSET" = lost config */
+    char preset[20];                      /* "LONG_FAST"                    */
+    bool region_unset;                    /* it neither sends nor receives  */
+    int  hop;                             /* 1..7                           */
+    bool tx;
+    bool ble_known, ble_on;               /* the node's Bluetooth           */
+    char firmware[24];                    /* "" until the node says         */
+} orion_mesh_radio_t;
 
 typedef enum {
     ORION_MESH_EV_TEXT = 1,               /* a message for us or a channel  */
@@ -670,6 +757,25 @@ typedef struct {
      *  node saves to flash first). A radio the user switched on is never
      *  touched either way. */
     void           (*keep_on)(void);
+
+    /* since 0.8.0: what the Mesh app needs */
+    /** Orderly shutdown: the node saves to flash first. BLOCKS ~10 s. */
+    void           (*off)(void);
+    /** Bumps when anything shown changes (state, node, message, delivery). */
+    uint32_t       (*changed)(void);
+    int            (*msg_count)(void);
+    bool           (*msg)(int i, orion_mesh_msg_t *out);
+    /** Unread in a conversation (to = a node, or BROADCAST + channel);
+     *  to = 0: in all of them. */
+    int            (*unread)(uint32_t to, int channel);
+    void           (*mark_read)(uint32_t to, int channel);
+    bool           (*radio)(orion_mesh_radio_t *out);
+    /** The node saves and may reboot (~10 s connecting). false = not ready,
+     *  settings not read yet, or the write failed. */
+    bool           (*set_hop)(int hop);
+    bool           (*set_bluetooth)(bool on);
+    /** The beep on a message (a system setting). set < 0 reads it. */
+    bool           (*sound)(int set);
 } orion_mesh_t;
 
 /* ==========================================================================
@@ -716,11 +822,19 @@ typedef struct {
     int     output;            /* 0 headphones, 1 speaker, 2 Bluetooth   */
     int     latency;           /* frames of compensation                 */
     orion_loop_track_t track[ORION_LOOP_TRACKS];
+    /* since the looper 2 (3/12/2026) */
+    int     bar;               /* frames per bar, 0 = free time            */
+    int     beat;              /* frames per beat, 0 = free time           */
+    int     beats;             /* beats per bar                            */
+    int     phase;             /* the phase being heard: negative during the
+                                  count-in, beats at multiples of `beat`   */
+    int     armed;             /* track waiting for sound (auto rec), -1   */
+    bool    stopping;          /* stop asked at the end of the loop        */
 } orion_loop_status_t;
 
 typedef struct {
     /** Takes the microphone and the output, and `seconds` per track of
-     *  large memory (x5: four tracks and the undo copy).
+     *  large memory (x4: the four tracks; since 3/12/2026 no undo copy).
      *  @return ORION_OK, ORION_ERR_MEMORY, ORION_ERR_BUSY (the microphone
      *          or the audio is in use). */
     orion_result_t (*open)(orion_mic_src_t src, int seconds);
@@ -741,7 +855,128 @@ typedef struct {
     /** Frames between what is heard and what the microphone takes. */
     void (*latency)(int frames);
     void (*status)(orion_loop_status_t *out);
+    /* ---- since the looper 2 (3/12/2026): one loop, layers, a tempo grid */
+    /** Tempo grid: `bpm_x10` tenths of BPM (0 = free time), beats per bar,
+     *  and the loop length in bars (0 = the bar in which recording is
+     *  closed). With a grid, a first recording starts on a bar (after a
+     *  bar of count-in if `count_in`), and closes at the end of a bar. Only
+     *  before the first recording. */
+    orion_result_t (*tempo)(int bpm_x10, int beats, int bars, bool count_in);
+    /** The metronome: 0 off, 1 while the first recording is open (and
+     *  during the count-in), 2 always. Volume 0..100. Output only, never
+     *  recorded. */
+    void (*click)(int mode, int volume);
+    /** Auto rec, free time only: the recording on `track` starts at the
+     *  first sound louder than `threshold` (0..1000 of full scale). */
+    orion_result_t (*arm)(int track, int threshold);
+    /** Stops at the end of the loop (true) or now (false). */
+    void (*stop)(bool at_end);
+    /** Adds layer `src` into `dst` (same length) and empties `src`: the
+     *  way to keep overdubbing when the layers run out. */
+    orion_result_t (*merge)(int dst, int src);
+    /** The loop as heard (layers not muted, with their volume), one pass,
+     *  as a 48 kHz mono 16-bit WAV. */
+    orion_result_t (*save)(const char *path);
+    /** A 48 kHz mono 16-bit WAV as the loop, on track 0: clears the rest. */
+    orion_result_t (*load)(const char *path);
 } orion_looper_t;
+
+typedef struct orion_pocket orion_pocket_t;   /* not in the public SDK */
+
+/* ==========================================================================
+ *  Music: the system queue (since 0.6.0)
+ * ==========================================================================
+ * The queue lives in the firmware, so the music goes on after the app
+ * closes: the next track starts while the user writes a note. PLAY, PLAY-
+ * and PLAY+ control it from anywhere while it is active (PLAY held 2 s
+ * stops it); with the queue stopped they reach the app as usual.
+ * Paths must start with "shared/". Indexes are 0-based here, 1-based in Lua.
+ */
+typedef enum {
+    ORION_MUSIC_STOPPED = 0,
+    ORION_MUSIC_PLAYING = 1,
+    ORION_MUSIC_PAUSED  = 2
+} orion_music_state_t;
+
+typedef struct {
+    orion_result_t (*clear)(void);              /* stops and empties       */
+    orion_result_t (*add)(const char *path);    /* ORION_ERR_MEMORY when full */
+    int            (*count)(void);
+    const char    *(*path)(int i);              /* NULL out of range       */
+    orion_result_t (*play)(int i);
+    void           (*pause)(void);
+    void           (*resume)(void);
+    void           (*toggle)(void);
+    orion_result_t (*next)(void);
+    orion_result_t (*prev)(void);               /* past 3 s: restarts the track */
+    void           (*stop)(void);
+    int            (*index)(void);              /* -1 before the first play */
+    int            (*state)(void);              /* orion_music_state_t     */
+    int            (*position_ms)(void);
+    int            (*duration_ms)(void);
+    bool           (*levels)(int *l, int *r);   /* 0..1000; false = silent */
+    int            (*spectrum)(float *db, int n); /* bands written, 0 = silent */
+    const char    *(*error)(void);              /* why the last play failed */
+} orion_music_t;
+
+/* ==========================================================================
+ *  GPS (since 0.7.0): the GPS of the display board, read by ORION on boards
+ *  without the radio module. With the module the GPS belongs to the node:
+ *  there available() is false and the position comes from orion.mesh.
+ * ========================================================================== */
+typedef struct {
+    bool     on;
+    int      on_s;          /* seconds since it was switched on               */
+    uint32_t bytes;         /* since then: still 0 after a few s is a wire    */
+    uint32_t sentences;     /* NMEA sentences with a good checksum            */
+    uint32_t errors;        /* bad checksum or too long: a joint, the speed   */
+    int      quiet_ms;      /* since the last good sentence, -1 = none yet    */
+    bool     fix;           /* the last GGA has a fix                         */
+    int      mode;          /* 0 unknown, 1 none, 2 = 2D, 3 = 3D              */
+    bool     pos_ok;        /* a fix since switched on: lat/lon are the last  */
+    int32_t  lat_e7, lon_e7;/* degrees x 1e7                                  */
+    int      pos_age_s;     /* age of that position                           */
+    bool     alt_ok;
+    int32_t  alt_dm;        /* above sea level, decimetres                    */
+    int      used;          /* satellites in the solution                     */
+    int      in_view;
+    bool     hdop_ok;
+    int      hdop;          /* hundredths                                     */
+    bool     utc_ok;        /* only while fresh: a stale time is not shown    */
+    int      year, month, day, hour, min, sec;
+    int      signal;        /* mean dB-Hz of the four strongest, 0 = none     */
+} orion_gps_info_t;
+
+typedef struct {
+    char sys;               /* 'G' GPS, 'B' BeiDou, 'R' GLONASS, 'E' Galileo, 'Q' QZSS */
+    int  prn;
+    int  snr;               /* dB-Hz                                          */
+} orion_gps_sat_t;
+
+typedef struct {
+    bool           (*available)(void);
+    /* ~30 mA and no sleep while on: switch it off when not needed. The
+       system switches it off anyway when the app closes, if the app did. */
+    orion_result_t (*on)(void);
+    void           (*off)(void);
+    void           (*info)(orion_gps_info_t *out);
+    int            (*satellites)(orion_gps_sat_t *out, int max);  /* strongest first */
+    void           (*close)(void);   /* app_host, at the app's exit */
+} orion_gps_t;
+
+/* ==========================================================================
+ *  Video (since 0.7.0): the firmware's player of .bin and .av files.
+ *  BLOCKING: play() returns when the file ends or the user presses ESC.
+ *  Meanwhile the app does not run, PLAY pauses and the volume keys work.
+ *  The video draws on the panel, not in the app's framebuffer: after
+ *  play() the app must present() again.
+ * ========================================================================== */
+typedef struct {
+    bool        (*available)(void);
+    int         (*play)(const char *path);   /* 0 ended or stopped by ESC, <0 error */
+    const char *(*error)(void);               /* why the last play failed     */
+    void        (*stats)(int *frames, int *ms, int *skipped, int *gaps);
+} orion_video_t;
 
 /* ==========================================================================
  *  The vtable
@@ -767,6 +1002,13 @@ typedef struct {
     const orion_mesh_t   *mesh;     /* present() says if the module is fitted */
     /* since 0.4.0 */
     const orion_looper_t *looper;
+    /* not in the public SDK: always NULL */
+    const orion_pocket_t *pocket;
+    /* since 0.6.0 */
+    const orion_music_t  *music;
+    /* since 0.7.0 */
+    const orion_gps_t    *gps;
+    const orion_video_t  *video;
 } orion_api_t;
 
 /* ==========================================================================

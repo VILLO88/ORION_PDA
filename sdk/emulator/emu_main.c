@@ -10,6 +10,7 @@
  * MP3, Bluetooth and the microphone. Drawing, keys, files, dialogs, memory
  * and Lua run the same code as the device.
  */
+#include "orion_music.h"
 #include <SDL.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -132,7 +133,8 @@ static uint8_t da_testo(const char *t)
  * ==========================================================================
  *     ORION_TASTI='w1500;t:roma;DOWN;ENTER;w500;shot;QUIT' ./orion-emu app.lua
  * Items split by ';': wN waits N ms, t:text types it (accents included),
- * a key name (ESC ENTER UP DOWN LEFT RIGHT BACK DEL SEARCH MENU SAVE),
+ * d:x holds the key of a character down and u:x lets it go,
+ * a key name (ESC ENTER UP DOWN LEFT RIGHT BACK DEL SEARCH MENU SAVE FN SHIFT),
  * shot saves the screen as shotNN.pgm (ORION_SHOTS=prefix to choose where),
  * QUIT closes. With SDL_VIDEODRIVER=dummy no window opens.
  */
@@ -164,6 +166,7 @@ static void copione_passo(void)
         { "ESC", KEY_ESC }, { "ENTER", KEY_ENTER }, { "UP", KEY_UP }, { "DOWN", KEY_DOWN },
         { "LEFT", KEY_LEFT }, { "RIGHT", KEY_RIGHT }, { "BACK", KEY_BACK }, { "DEL", KEY_DEL },
         { "SEARCH", KEY_SEARCH }, { "MENU", KEY_MENU }, { "SAVE", KEY_SAVE },
+        { "FN", KEY_FN }, { "SHIFT", KEY_SHIFT },
     };
     char *v, *fine;
 
@@ -188,6 +191,13 @@ static void copione_passo(void)
 
     if (v[0] == 'w') { copione_attesa = SDL_GetTicks() + (uint32_t)atoi(v + 1); return; }
     if (strncmp(v, "t:", 2) == 0) { da_battere = v + 2; return; }
+    /* d:x holds a key down and u:x lets it go: for chords such as 9 + pad */
+    if (((v[0] == 'd') || (v[0] == 'u')) && (v[1] == ':'))
+    {
+        const uint8_t k = da_testo(v + 2);
+        if (k) emu_accoda(k, v[0] == 'd');
+        return;
+    }
     if (strcmp(v, "shot") == 0) { foto(); return; }
     if (strcmp(v, "QUIT") == 0) { copione_esci = true; return; }
     for (size_t i = 0; i < sizeof TASTI / sizeof TASTI[0]; i++)
@@ -390,6 +400,7 @@ int main(int argc, char **argv)
 
         /* same as the device: app_host_update() runs the app or a dialog */
         app_host_update();
+        orion_music_service();   /* as the device main loop: next track */
         if (!app_host_attiva()) vivo = false;   /* the app called exit() */
 
         if (emu_da_ridisegnare)
