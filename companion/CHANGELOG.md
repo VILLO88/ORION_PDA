@@ -1,6 +1,15 @@
 # Changelog
 
 
+## [0.14.1] — 6 dicembre 2026
+
+**"Try" funziona anche con le app di sistema.** L'emulatore dentro la
+Companion era rimasto alla versione di fine novembre, che non conosceva le
+funzioni nuove usate da Musica, Registratore, Video, GPS e Mesh: provandole
+nello store davano errore. Ora e' lo stesso emulatore della SDK di oggi
+(API 0.8.0). Le app degli altri si provano come prima.
+
+
 ## [0.14.0] — 5 dicembre 2026
 
 **Nello store c'e' una sezione nuova, System apps.** Dal firmware V3 0.30
