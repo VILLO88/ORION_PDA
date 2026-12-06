@@ -79,6 +79,8 @@ end
 
 -- flat projection around us: at LoRa distances the error is far below the
 -- rounding of the positions themselves
+local NUM, NORTH, EAST, ERR, OLD, D = 1, 2, 3, 4, 5, 6   -- the fields of a point
+
 local function map_prepare(p)
     points = {}
     if not p then return end
@@ -87,17 +89,20 @@ local function map_prepare(p)
     local coslat = math.cos(math.rad(p.lat))
     for _, n in ipairs(E.nodes()) do
         if n.num ~= E.me() and n.lat_e7 and (E.all() or heard_lately(n)) then
-            local dlon = n.lon_e7 - lon0
-            local q = { num = n.num, north = (n.lat_e7 - lat0) * M_PER_E7, east = dlon * M_PER_E7 * coslat,
-                        err = n.pos_err or 0, old = (not n.pos_age) or n.pos_age > ONLINE_S }
-            q.d = math.sqrt(q.east * q.east + q.north * q.north)
-            points[#points + 1] = q
+            -- a point is an array, not a table with field names: half the
+            -- memory, and 80 of them sit next to the module and the nodes
+            -- (NUM, NORTH, EAST, ERR, OLD, D below)
+            local north = (n.lat_e7 - lat0) * M_PER_E7
+            local east = (n.lon_e7 - lon0) * M_PER_E7 * coslat
+            points[#points + 1] = { n.num, north, east, n.pos_err or 0,
+                                    (not n.pos_age) or n.pos_age > ONLINE_S,
+                                    math.sqrt(east * east + north * north) }
         end
     end
-    table.sort(points, function(a, b) return a.d < b.d end)
+    table.sort(points, function(a, b) return a[D] < b[D] end)
     if map_auto then
         -- the six nearest fit; 1 km at least, the GPS wanders
-        local lim = (#points == 0) and 0 or points[math.min(#points, 6)].d * 1.15
+        local lim = (#points == 0) and 0 or points[math.min(#points, 6)][D] * 1.15
         map_scale = #SCALE
         for k = 1, #SCALE do if SCALE[k] >= lim then map_scale = k; break end end
         if map_scale < 3 then map_scale = 3 end
@@ -142,19 +147,19 @@ local function draw_map(p)
     -- farthest first: the near ones are drawn last and win the labels
     for i = #points, 1, -1 do
         local q = points[i]
-        if q.d > sc then
-            local ux, uy = q.east / q.d, q.north / q.d
+        if q[D] > sc then
+            local ux, uy = q[EAST] / q[D], q[NORTH] / q[D]
             for k = -8, 2 do
                 local x, y = cx + math.floor(ux * (R + k)), cy - math.floor(uy * (R + k))
                 dot(x, y); dot(x + 1, y); dot(x, y + 1)
             end
         else
-            local x = cx + math.floor(q.east * R / sc)
-            local y = cy - math.floor(q.north * R / sc)
-            local er = q.err * R / sc
+            local x = cx + math.floor(q[EAST] * R / sc)
+            local y = cy - math.floor(q[NORTH] * R / sc)
+            local er = q[ERR] * R / sc
             if er >= 6 and er <= 2 * R then circle(x, y, math.floor(er), 3) end
-            if q.old then circle(x, y, 3, 1) else G.fill_rect(x - 3, y - 3, 7, 7, BLACK) end
-            local nm = name(q.num)
+            if q[OLD] then circle(x, y, 3, 1) else G.fill_rect(x - 3, y - 3, 7, 7, BLACK) end
+            local nm = name(q[NUM])
             local w = G.text_width(nm, 2)
             local r = { x + 6, y - 18, x + 8 + w, y - 2 }
             if r[3] >= MAP_X1 - 6 then r[3] = x - 6; r[1] = x - 8 - w end
@@ -188,8 +193,8 @@ local function draw_map(p)
         if i == rows and #points > rows then s = "+" .. (#points - i + 1) .. " more"
         else
             -- "~" = rounded position, "old" = old: how much to trust the number
-            s = string.format("%s %6s %-2s%s", pad(name(q.num), 4), metres(q.d), direction(q.east, q.north),
-                              q.old and " old" or (q.err >= 200 and " ~" or ""))
+            s = string.format("%s %6s %-2s%s", pad(name(q[NUM]), 4), metres(q[D]), direction(q[EAST], q[NORTH]),
+                              q[OLD] and " old" or (q[ERR] >= 200 and " ~" or ""))
         end
         G.text(MAP_X1, LIST_Y + i * ROW, s, BLACK, 2)
     end

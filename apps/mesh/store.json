@@ -7,10 +7,10 @@
   "system": true,
   "author": "VILLO88",
   "license": "MIT",
-  "version": "1.0.0",
-  "sha256": "a90ef8ebe494ff8207b4d9aa3fe0903fe8b3ad66437515dfc7d6da4140ebeaed",
+  "version": "1.1.0",
+  "sha256": "e8ec09f240444b768da28b8b2aa99c970257200ac9eb87258d3e70f7d0aadc20",
   "minApi": "0.8.0",
-  "changelog": "First version as an app on the card (until firmware V3 0.29 it was built into the firmware).",
-  "approvedAt": "2026-12-05T22:46:51.761Z",
+  "changelog": "Stays inside its memory on a busy network: the chat loads only the messages it can show and more as you scroll up, and the map is unloaded when you leave it. Fixes 'not enough memory' when opening Map & GPS from the chat.",
+  "approvedAt": "2026-12-06T21:05:50.239Z",
   "store": "https://orion-store.villanimatteo88.workers.dev/v1/apps/mesh"
 }

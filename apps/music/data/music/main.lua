@@ -47,9 +47,12 @@ local query, found, s_sel, s_top, s_cur = "", {}, 1, 1, 0
 local dirty = true
 
 -- ---------------------------------------------------------------- helpers --
--- MP3 as the firmware player; WAV too, which the queue plays as well
-local function is_mp3(n) local e = n:lower():sub(-4); return e == ".mp3" or e == ".wav" end
-local function strip(n) return (n:gsub("%.[MmWw][PpAa][3Vv]$", "")) end
+-- What the firmware player plays: MP3, FLAC (firmware 0.9.0) and WAV
+local function is_mp3(n)
+    local e = n:lower()
+    return e:sub(-4) == ".mp3" or e:sub(-4) == ".wav" or e:sub(-5) == ".flac"
+end
+local function strip(n) return (n:gsub("%.[Ff][Ll][Aa][Cc]$", ""):gsub("%.[MmWw][PpAa][3Vv]$", "")) end
 local function base(p) return p:match("([^/]+)$") or p end
 local function parent(p) return p:match("^(.*)/[^/]+$") or p end
 
@@ -97,12 +100,48 @@ local function footer(s, c) G.text(10, FOOT_Y, s, c or BLACK, 2) end
 
 -- The ID3 track number (TRCK), or 0xFFFF when there is none: those go last.
 -- Only the tag is read, frame by frame: never the picture inside it.
+-- FLAC: TRACKNUMBER in the Vorbis comment block. Metadata blocks are a
+-- 4-byte header (last flag + type, 24-bit big-endian length); the comment
+-- block is little-endian inside. Pictures and seek tables are skipped.
+local function flac_track_no(f)
+    local pos = 4
+    for _ = 1, 16 do
+        local h = f:read(4)
+        if not h or #h < 4 then break end
+        local tipo, len = h:byte(1) & 0x7F, (h:byte(2) << 16) | (h:byte(3) << 8) | h:byte(4)
+        pos = pos + 4
+        if tipo == 4 and len <= 8192 then
+            local b = f:read(len) or ""
+            local vl = (#b >= 4) and unpack("<I4", b, 1) or 0
+            local q = 5 + vl
+            local n = (#b >= q + 3) and unpack("<I4", b, q) or 0
+            q = q + 4
+            for _ = 1, math.min(n, 64) do
+                if q + 3 > #b then break end
+                local cl = unpack("<I4", b, q)
+                local c = b:sub(q + 4, q + 3 + cl)
+                q = q + 4 + cl
+                local v = c:match("^[Tt][Rr][Aa][Cc][Kk][Nn][Uu][Mm][Bb][Ee][Rr]=(%d+)")
+                if v then return tonumber(v) end
+            end
+            return 0xFFFF
+        end
+        if (h:byte(1) & 0x80) ~= 0 then break end
+        pos = pos + len
+        f:seek(pos)
+    end
+    return 0xFFFF
+end
+
 local function track_no(path)
     local f = orion.fs.open(path, "read")
     if not f then return 0xFFFF end
     local h = f:read(10)
     local res = 0xFFFF
-    if h and #h == 10 and h:sub(1, 3) == "ID3" then
+    if h and #h >= 4 and h:sub(1, 4) == "fLaC" then
+        f:seek(4)
+        res = flac_track_no(f)
+    elseif h and #h == 10 and h:sub(1, 3) == "ID3" then
         local ver = h:byte(4)
         local size = ((h:byte(7) & 0x7F) << 21) | ((h:byte(8) & 0x7F) << 14) |
                      ((h:byte(9) & 0x7F) << 7) | (h:byte(10) & 0x7F)
@@ -709,9 +748,24 @@ local function key_search(ev)
     elseif k == K.RIGHT then if s_cur < #query then s_cur = s_cur + 1 end end
 end
 
+-- LEFT/RIGHT 10 s, UP/DOWN a minute, as in the video player. Only FLAC can
+-- seek (and only on firmware 0.9.0): otherwise say so, a key that does
+-- nothing looks broken.
+local function salta(ms)
+    local i = M.info()
+    if not M.seek then orion.ui.notice("Update the firmware to seek"); return end
+    local dove = math.max(0, (i.pos or 0) + ms)
+    if (i.len or 0) > 0 then dove = math.min(dove, i.len - 1000) end
+    if not M.seek(dove) then orion.ui.notice("Seek: FLAC tracks only") end
+end
+
 local function key_player(k)
     if k == K.ESC then view = "picker"
     elseif k == K.ENTER then M.toggle()
+    elseif k == K.LEFT then salta(-10000)
+    elseif k == K.RIGHT then salta(10000)
+    elseif k == K.DOWN then salta(-60000)
+    elseif k == K.UP then salta(60000)
     elseif k == K.MENU then
         local c = orion.ui.choose("Visualizer", (vis == 1) and { "[ ] Spectrum", "[x] VU meter" }
                                               or { "[x] Spectrum", "[ ] VU meter" })

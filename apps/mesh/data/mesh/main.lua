@@ -110,7 +110,9 @@ local msgs, partners, data_seen = {}, {}, nil   -- see refresh_data()
 local function refresh_nodes(all, with_pos)
     nodes, by_num = {}, {}
     if all then
-        nodes = M.nodes(with_pos) or {}
+        -- the map asks for light nodes (API 0.10.0): number, short name,
+        -- heard, position; an older firmware sends full ones, which work too
+        nodes = M.nodes(with_pos, with_pos) or {}
         for _, n in ipairs(nodes) do by_num[n.num] = n end
     end
     local me = M.me()
@@ -197,20 +199,30 @@ local function visible_rows()
     return (bottom - (LIST_Y + 2)) // ROW
 end
 
-local function chat_lines(msgs)
-    local lines = {}
-    for _, m in ipairs(msgs) do
+-- The lines of the chat, oldest first, built from the NEWEST message back
+-- and only until `need` lines are there: the screen shows a dozen, and
+-- wrapping every message at every key made heaps of garbage (each text is
+-- split into a table of characters).
+local function chat_lines(msgs, need)
+    local back = {}
+    local i = #msgs
+    while i >= 1 and #back < need do
+        local m = msgs[i]
         if in_conv(m) then
             local who = m.outgoing and "me" or name(m.from)
             local w = wrap(who .. ": " .. m.text .. mark(m))
-            for i, l in ipairs(w) do lines[#lines + 1] = { l, i > 1 } end
+            for k = #w, 1, -1 do back[#back + 1] = { w[k], k > 1 } end
         end
+        i = i - 1
     end
+    local lines = {}
+    for k = #back, 1, -1 do lines[#lines + 1] = back[k] end
     return lines
 end
 
 local function draw_chat(msgs)
-    local lines = chat_lines(msgs)
+    local vis = visible_rows()
+    local lines = chat_lines(msgs, vis + scroll + 1)
     if #lines == 0 then
         line_text(LIST_Y, "Nothing here yet.")
         line_text(LIST_Y + ROW, "Messages appear as they arrive,")
@@ -218,7 +230,9 @@ local function draw_chat(msgs)
         line_text(LIST_Y + 3 * ROW, "SEARCH: other channels, nodes.")
         return
     end
-    local vis = visible_rows()
+    -- `need` is one line more than the screen and the scroll: while older
+    -- messages exist, max stays above scroll and UP keeps going (the window
+    -- of refresh_data grows with it); at the real top it stops
     local max = math.max(0, #lines - vis)
     if scroll > max then scroll = max end
     local last = #lines - scroll
@@ -451,25 +465,45 @@ end
 -- positions for the map.
 
 local function refresh_data()
-    local key = M.changed() .. view .. dest .. ":" .. chan
+    -- The chat asks the firmware only for the newest messages it can show,
+    -- a window that grows in steps of 16 as the user scrolls up (API
+    -- 0.10.0: messages(from, to, channel, last)). Each message is at least
+    -- one line, so `rows` messages always fill `rows` lines.
+    local window = 0
+    if view == "chat" then window = ((visible_rows() + scroll + 4) // 16 + 1) * 16 end
+    local key = M.changed() .. view .. dest .. ":" .. chan .. ":" .. window
     if key == data_seen then return end
     nodes, by_num, channels, msgs, partners = {}, {}, {}, {}, {}
     collectgarbage()
     refresh_nodes(view == "where" or view == "map", view == "map")
     refresh_channels()
-    if view == "chat" then msgs = M.messages(1, (dest ~= BCAST) and dest or nil, chan) or {}
+    if view == "chat" then
+        msgs = M.messages(1, (dest ~= BCAST) and dest or nil, chan, window) or {}
+        -- a firmware older than 0.10.0 ignores `last` and sends them all:
+        -- keep the window anyway, so the rest is garbage at once
+        if #msgs > window then
+            local t = {}
+            for i = #msgs - window + 1, #msgs do t[#t + 1] = msgs[i] end
+            msgs = t
+            collectgarbage()
+        end
     elseif view == "where" then partners = M.conversations() or {} end
     data_seen = key
 end
 
 local function draw()
     local st = M.state()
+    -- The map module is loaded BEFORE the data: it drops what is held to
+    -- make room, and loaded after the nodes it threw them away and had them
+    -- read again on top of itself. Leaving the map and the GPS page, it is
+    -- dropped: its room goes back to the chat.
+    local mm = (view == "gps" or view == "map") and map_module() or nil
+    if mm == nil and mapmod then mapmod = nil; collectgarbage() end
     refresh_data()
     seen = M.changed()
 
     if dest == BCAST and not channel_exists(chan) and #channels > 0 then chan = channels[1].index end
     local p = (view == "gps" or view == "map") and pos or nil
-    local mm = (view == "gps" or view == "map") and map_module() or nil
     if view == "map" and mm then mm.prepare(p) end
 
     G.clear(WHITE)

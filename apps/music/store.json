@@ -7,10 +7,10 @@
   "system": true,
   "author": "VILLO88",
   "license": "MIT",
-  "version": "1.0.0",
-  "sha256": "92872b92fa6b23fdc560647158ff6f188390964ee6062f56685a5e5dc293f576",
+  "version": "1.1.0",
+  "sha256": "a476c7d568f5aef651612057922b8ca33d284336565ffeb8eb19e62b7212a2bd",
   "minApi": "0.6.0",
-  "changelog": "First version as an app on the card (until firmware V3 0.29 it was built into the firmware).",
-  "approvedAt": "2026-12-05T22:46:50.547Z",
+  "changelog": "Plays FLAC files too (with firmware V3 0.31): they are listed and sorted by track number, and in the player LEFT/RIGHT jump 10 seconds, UP/DOWN a minute. Before, an album of FLAC files looked empty.",
+  "approvedAt": "2026-12-06T21:05:50.056Z",
   "store": "https://orion-store.villanimatteo88.workers.dev/v1/apps/music"
 }
