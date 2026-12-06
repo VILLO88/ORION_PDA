@@ -11,7 +11,8 @@
  * version), so the page can say "update available". The launcher lists only
  * `.lua` files, so the file is invisible on the device.
  */
-import { app, dialog } from "electron";
+import { app, dialog, shell } from "electron";
+import JSZip from "jszip";
 import { createHash } from "node:crypto";
 import { existsSync } from "node:fs";
 import { mkdir, readdir, readFile, rm, stat, writeFile } from "node:fs/promises";
@@ -566,6 +567,49 @@ export async function setHidden(slug: string, hidden: boolean): Promise<void> {
 }
 export async function setSystem(slug: string, system: boolean): Promise<void> {
   await call("POST", `/v1/admin/apps/${enc(slug)}`, { body: { system } });
+}
+export async function setMirror(slug: string, mirror: boolean): Promise<void> {
+  await call("POST", `/v1/admin/apps/${enc(slug)}`, { body: { mirror } });
+}
+
+// ---------------------------------------------------------------------------
+//  Source: licence, download, GitHub
+// ---------------------------------------------------------------------------
+
+export async function setLicense(slug: string, license: string): Promise<void> {
+  if (!SLUG_RE.test(slug)) throw new Error("Invalid app name");
+  await call("POST", `/v1/apps/${enc(slug)}/license`, { body: { license } });
+}
+
+/** "Download": the package, checked like an install, saved as a zip with
+ *  the files laid out as on the card (`<slug>.lua`, `data/...`), so it can
+ *  be read, changed and tried in the emulator. Counted as a download. */
+export async function download(slug: string, version?: string): Promise<string | null> {
+  if (!SLUG_RE.test(slug)) throw new Error("Invalid app name");
+  const pkg = await scarica(slug, version, false);
+  const zip = new JSZip();
+  /* The card's layout, the same as the public repo: data/x of the package
+     is /apps/data/<slug>/x on the card. */
+  for (const f of pkg.files) {
+    const dest = cardPath("/apps", pkg.slug, f.path); // the same path rule as an install
+    const rel = relative("/apps", dest).split("\\").join("/");
+    zip.file(`${pkg.slug}/${rel}`, Buffer.from(f.b64, "base64"));
+  }
+  const r = await dialog.showSaveDialog({
+    title: "Save the app",
+    defaultPath: join(app.getPath("downloads"), `${pkg.slug}-${pkg.version}.zip`),
+    filters: [{ name: "Zip", extensions: ["zip"] }],
+  });
+  if (r.canceled || !r.filePath) return null;
+  await writeFile(r.filePath, await zip.generateAsync({ type: "nodebuffer", compression: "DEFLATE" }));
+  return r.filePath;
+}
+
+/** Only the public repo: the renderer cannot make the Companion open any
+ *  address it likes. */
+export async function openSource(url: string): Promise<void> {
+  if (!/^https:\/\/github\.com\/VILLO88\/ORION_PDA(\/|$)/.test(url)) throw new Error("Not an ORION source link");
+  await shell.openExternal(url);
 }
 export async function hideReview(id: number): Promise<void> {
   await call("POST", `/v1/admin/reviews/${id}`, { body: { hidden: true } });

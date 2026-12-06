@@ -20,6 +20,7 @@ import {
   Download,
   Eye,
   EyeOff,
+  FileArchive,
   Flag,
   Bluetooth,
   Github,
@@ -44,6 +45,8 @@ import { bleCondiviso } from "@/lib/bleOrion";
 import { daMandare, installaBle, installateBle, rimuoviBle, scaricaPacchetto, stimaSecondi } from "@/lib/storeBle";
 import {
   STORE_CATEGORIES,
+  STORE_LICENSES,
+  STORE_LICENSE_DEFAULT,
   type StoreAccount,
   type StoreApp,
   type StoreDetailResponse,
@@ -755,6 +758,15 @@ const AppPage = ({ slug, ctx, onBack }: { slug: string; ctx: Ctx; onBack: () => 
               {a.minApi ? ` · needs firmware API ${a.minApi}` : ""}
             </p>
             <p className="mt-1 text-sm text-zinc-700 dark:text-zinc-200">{a.summary}</p>
+            {a.public && a.license !== undefined && (
+              <p className="mt-1 text-xs text-zinc-500 dark:text-zinc-400">
+                {a.license
+                  ? a.mirrored
+                    ? `Open source, ${a.license} licence: its code is on GitHub, anyone can fork it.`
+                    : `${a.license} licence. Its code is not copied to GitHub.`
+                  : "No licence yet: download it to read the code, but it cannot be reused until its author picks one."}
+              </p>
+            )}
             {!a.public && (
               <p className="mt-2 text-xs font-medium text-amber-600 dark:text-amber-400">
                 {a.hidden ? "Hidden by a moderator: nobody else sees it." : "Not public yet: waiting for a moderator."}
@@ -768,6 +780,34 @@ const AppPage = ({ slug, ctx, onBack }: { slug: string; ctx: Ctx; onBack: () => 
                 <Play className="h-3.5 w-3.5" />
                 Try {a.public ? "" : provaVersione}
               </button>
+            )}
+            {a.public && (
+              <div className="flex gap-2">
+                <button
+                  type="button"
+                  className="btn-ghost"
+                  disabled={ctx.busy}
+                  title="Save the app's files as a zip, to read or change its code"
+                  onClick={() => ctx.run(async () => {
+                    const p = await api.store.download(a.slug);
+                    if (p) ctx.setStatus(`Saved ${p}`);
+                  })}
+                >
+                  <FileArchive className="h-3.5 w-3.5" />
+                  Download
+                </button>
+                {a.source && (
+                  <button
+                    type="button"
+                    className="btn-ghost"
+                    title="Its code on GitHub: read it, fork it, improve it"
+                    onClick={() => void ctx.run(() => api.store.openSource(a.source as string))}
+                  >
+                    <Github className="h-3.5 w-3.5" />
+                    Source
+                  </button>
+                )}
+              </div>
             )}
             {a.public && (
               <div className="flex gap-2">
@@ -867,6 +907,18 @@ const AppPage = ({ slug, ctx, onBack }: { slug: string; ctx: Ctx; onBack: () => 
             >
               <ShieldCheck className="h-3.5 w-3.5" />
               {a.system ? "Not a system app" : "Mark as system app"}
+            </button>
+            <button
+              type="button"
+              className="btn-ghost"
+              title="Whether the GitHub Action copies its code into the public repo (it also needs a licence)"
+              onClick={() => ctx.run(async () => {
+                await api.store.setMirror(a.slug, !(a.mirror ?? true));
+                await load();
+              })}
+            >
+              <Github className="h-3.5 w-3.5" />
+              {(a.mirror ?? true) ? "Keep out of GitHub" : "Allow on GitHub"}
             </button>
           </div>
         )}
@@ -1174,6 +1226,9 @@ const MyApps = ({ ctx, onSignIn }: { ctx: Ctx; onSignIn: () => void }) => {
   }
 
   const precedente = draft ? mine?.find((m) => m.slug === draft.slug) : undefined;
+  /* The licence shown in the form: the author's choice, or the one of the
+     version already in the store, or MIT. */
+  const licenza = draft?.license ?? precedente?.license ?? STORE_LICENSE_DEFAULT;
   const set = <K extends keyof StorePublishDraft>(k: K, v: StorePublishDraft[K]) => setDraft((d) => (d ? { ...d, [k]: v } : d));
   const inclusi = draft ? draft.files.filter((f) => !f.excluded) : [];
   const esclusi = draft ? draft.files.filter((f) => f.excluded).map((f) => f.path) : [];
@@ -1258,7 +1313,7 @@ const MyApps = ({ ctx, onSignIn }: { ctx: Ctx; onSignIn: () => void }) => {
                   /* The author's ticks survive a re-read; new files get the default. */
                   const prima = new Map(draft.files.map((f) => [f.path, f.excluded]));
                   n.files = n.files.map((f) => (prima.has(f.path) ? { ...f, excluded: prima.get(f.path)! } : f));
-                  setDraft((d) => (d ? { ...n, title: d.title, summary: d.summary, description: d.description, category: d.category || n.category, version: d.version, changelog: d.changelog, minApi: d.minApi } : n));
+                  setDraft((d) => (d ? { ...n, title: d.title, summary: d.summary, description: d.description, category: d.category || n.category, version: d.version, changelog: d.changelog, minApi: d.minApi, license: d.license } : n));
                 })}
               >
                 <RefreshCw className="h-3.5 w-3.5" />
@@ -1316,6 +1371,19 @@ const MyApps = ({ ctx, onSignIn }: { ctx: Ctx; onSignIn: () => void }) => {
               </Field>
             </div>
           </div>
+          <Field label="Licence" hint="what others may do with your code">
+            <select value={licenza} onChange={(e) => set("license", e.target.value)} className={inputCls}>
+              {STORE_LICENSES.map((l) => (
+                <option key={l} value={l}>
+                  {l}{l === STORE_LICENSE_DEFAULT ? " (default)" : ""}
+                </option>
+              ))}
+            </select>
+            <span className="mt-1 block text-xs text-zinc-500">
+              Once approved, the app's code is published on GitHub (github.com/VILLO88/ORION_PDA, apps/{draft.slug}) under this
+              licence, so anyone can read it, fork it and improve it. MIT asks only that your name stays in the copies.
+            </span>
+          </Field>
           <Field label="Description" hint="Markdown; keys, how to play, what it saves">
             <textarea rows={6} maxLength={4000} value={draft.description} onChange={(e) => set("description", e.target.value)} className={inputCls} />
           </Field>
@@ -1409,6 +1477,7 @@ const MyApps = ({ ctx, onSignIn }: { ctx: Ctx; onSignIn: () => void }) => {
                     version: draft.version,
                     changelog: draft.changelog,
                     minApi: draft.minApi,
+                    license: licenza,
                   },
                   screenshots: shots.map((x) => x.path),
                 });
@@ -1450,6 +1519,31 @@ const MyApps = ({ ctx, onSignIn }: { ctx: Ctx; onSignIn: () => void }) => {
                 </span>
               </span>
             </div>
+            {m.license === null && m.public && (
+              <div className="flex flex-wrap items-center gap-2 rounded-lg border border-amber-200 bg-amber-50 p-2 text-xs text-amber-800 dark:border-amber-900 dark:bg-amber-950/40 dark:text-amber-300">
+                No licence: its code is not on GitHub and nobody may reuse it. Pick one to publish the code
+                (github.com/VILLO88/ORION_PDA). It cannot be changed afterwards.
+                <select id={`lic-${m.slug}`} defaultValue={STORE_LICENSE_DEFAULT} className="rounded border border-amber-300 bg-white px-1 py-0.5 text-xs dark:bg-zinc-900">
+                  {STORE_LICENSES.map((l) => <option key={l} value={l}>{l}</option>)}
+                </select>
+                <button
+                  type="button"
+                  className="btn-ghost px-2 py-0.5 text-xs"
+                  disabled={ctx.busy}
+                  onClick={() => {
+                    const l = (document.getElementById(`lic-${m.slug}`) as HTMLSelectElement | null)?.value ?? STORE_LICENSE_DEFAULT;
+                    if (!window.confirm(`Publish the code of ${m.title} on GitHub under the ${l} licence? This cannot be undone.`)) return;
+                    void ctx.run(async () => {
+                      await api.store.setLicense(m.slug, l);
+                      ctx.setStatus(`✓ ${m.slug}: ${l}. Its code shows up on GitHub within the hour.`);
+                      await load();
+                    });
+                  }}
+                >
+                  Publish the code
+                </button>
+              </div>
+            )}
             <ul className="flex flex-col gap-1 text-sm">
               {m.versions.map((v) => (
                 <li key={v.id} className="flex flex-wrap items-center gap-2">
@@ -1551,6 +1645,11 @@ const Moderation = ({ ctx }: { ctx: Ctx }) => {
               <p className="text-xs text-zinc-500">No screenshots.</p>
             )}
             {v.changelog && <p className="text-xs text-zinc-500">Changes: {v.changelog}</p>}
+            <p className="text-xs text-zinc-500">
+              {v.license
+                ? `Licence ${v.license}: once approved, its code is copied to GitHub${v.mirror === false ? " — no, this app is kept out" : ""}.`
+                : "No licence (old Companion): approved, it stays out of GitHub."}
+            </p>
             {v.description && (
               <details className="text-sm">
                 <summary className="cursor-pointer text-xs text-zinc-500">Description</summary>

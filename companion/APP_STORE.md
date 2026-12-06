@@ -59,8 +59,17 @@ The form is filled from the comment at the top of the script:
 3. **Try in emulator**: the app runs as it is on your disk. **Capture**
    adds the screen (536×336 at 2×) to the screenshots. You can also add
    PNG/JPEG images of your own: up to 5, 1 MB each.
-4. Check title, summary, category, version and description, then **Send for
-   review**.
+4. Check title, summary, category, version, licence and description, then
+   **Send for review**.
+
+**Your code becomes public.** Once a version is approved, its files are
+copied into the public repository
+[github.com/VILLO88/ORION_PDA](https://github.com/VILLO88/ORION_PDA/tree/main/apps)
+(`apps/<name>/`) under the licence you picked: MIT unless you choose another
+one. Anyone can read it, fork it and send you improvements. Everyone can also
+press **Download** on your app's page to get its files as a zip. An app
+published before licences existed stays out of GitHub until you pick one in
+**My apps**; it cannot be changed afterwards.
 
 The version waits for a moderator; **My apps** shows its state and, if it is
 rejected, why. One version at a time can wait: withdraw it to send another.

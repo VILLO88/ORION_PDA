@@ -1170,6 +1170,15 @@ export interface OrionAPI {
     setHidden: (slug: string, hidden: boolean) => Promise<void>;
     /** Moderators: mark an app as a system app of ORION, or not. */
     setSystem: (slug: string, system: boolean) => Promise<void>;
+    /** Moderators: keep an app out of the public repo (false), or not. */
+    setMirror: (slug: string, mirror: boolean) => Promise<void>;
+    /** The author of an app without a licence picks one (once). */
+    setLicense: (slug: string, license: string) => Promise<void>;
+    /** Save the app's files as a zip, laid out as on the card. null = the
+     *  user cancelled the save dialog. */
+    download: (slug: string, version?: string) => Promise<string | null>;
+    /** Open a GitHub page (the app's source) in the system browser. */
+    openSource: (url: string) => Promise<void>;
     hideReview: (reviewId: number) => Promise<void>;
     reports: () => Promise<{ reports: StoreReport[] }>;
     resolveReport: (reportId: number) => Promise<void>;
@@ -1405,6 +1414,15 @@ export interface StoreApp {
   icon: string | null;
   /** A system app of ORION (Music, Recorder…), shown in its own section. */
   system: boolean;
+  /** SPDX id the author chose (MIT by default); null = published before
+   *  licences existed, and its code is not in the public repo. Absent from
+   *  a store older than 7/12/2026. */
+  license?: string | null;
+  /** The moderators' switch: false = kept out of the public repo. */
+  mirror?: boolean;
+  /** Its code is copied into github.com/VILLO88/ORION_PDA (apps/): the
+   *  switch is on and the app has a licence. */
+  mirrored?: boolean;
 }
 
 export interface StoreAppDetail extends StoreApp {
@@ -1412,7 +1430,13 @@ export interface StoreAppDetail extends StoreApp {
   hidden: boolean;
   public: boolean;
   isOwner: boolean;
+  /** The app's folder on GitHub, or null when its code is not copied there. */
+  source?: string | null;
 }
+
+/** The licences an author can pick, and the Companion's default. */
+export const STORE_LICENSES = ["MIT", "Apache-2.0", "BSD-3-Clause", "GPL-3.0-or-later", "CC0-1.0"] as const;
+export const STORE_LICENSE_DEFAULT = "MIT";
 
 export interface StoreVersion {
   id: number;
@@ -1496,6 +1520,8 @@ export interface StoreManifest {
   version: string;
   changelog: string;
   minApi: string;
+  /** SPDX id; the code becomes public on GitHub under it (STORE_LICENSES). */
+  license?: string;
 }
 
 /** An app read from the computer, ready to be completed and published. */
@@ -1555,6 +1581,8 @@ export interface StoreShotFile {
 export interface StoreMyApp {
   slug: string;
   title: string;
+  /** null = no licence yet: its code is not public until the author picks one. */
+  license?: string | null;
   hidden: boolean;
   public: boolean;
   downloads: number;
@@ -1580,6 +1608,10 @@ export interface StoreQueueItem {
   flags: StoreFlag[];
   screenshots: number;
   icon: string | null;
+  /** The licence the version brings (or the app already has); null = none. */
+  license?: string | null;
+  /** false: a moderator keeps this app out of the public repo. */
+  mirror?: boolean;
   createdAt: string;
 }
 

@@ -17,16 +17,28 @@
  * MPEG-2.5 8/11,025/12. Quindi "un MP3 si copia sempre" e' una regola senza
  * eccezioni, non una scommessa.
  *
- * Le due strade:
+ * Le strade (dal 6/12/2026, firmware V3 0.31: il device suona i FLAC):
  *
  *   MP3  →  **copia** (`-c:a copy`): il flusso audio esce identico al byte,
  *           si riscrivono solo i tag ID3 che servono al device per ordinare
  *           l'album. Istantaneo.
  *
- *   tutto il resto (FLAC, WAV, ALAC, AAC, OGG…) →  loudnorm
- *           → libmp3lame **CBR 320 kbps** se il sorgente e' lossless,
- *             CBR clamp(src, 192, 320) se e' gia' lossy,
- *             VBR q=2 se la probe non ha detto niente.
+ *   FLAC che il firmware suona (mono/stereo, fino a 24 bit, fino a 192 kHz,
+ *        blocchi fino a 4608: letti dallo STREAMINFO)  →  **copia** anche
+ *        lui, tag riscritti (TRACKNUMBER, che l'app Musica legge). Niente
+ *        loudnorm: e' la musica com'e'.
+ *
+ *   altri lossless (FLAC fuori da quei limiti, ALAC, WAV, APE…)  →  **FLAC**
+ *        a 16 o 24 bit, al massimo stereo e 192 kHz, blocchi da 4096.
+ *        Senza perdita, come il sorgente.
+ *
+ *   lossy che non e' MP3 (AAC, OGG, OPUS…) →  loudnorm
+ *           → libmp3lame CBR clamp(src, 192, 320), VBR q=2 se la probe non
+ *             ha detto niente.
+ *
+ * Su un device col firmware vecchio (meno di V3 0.31, letto da
+ * `.orion-device`) i FLAC e gli altri lossless vanno in MP3 come prima
+ * (CBR 320 kbps).
  *
  * ⚠️ **CBR e non VBR, e c'e' una ragione che vale solo su questo
  * dispositivo**: il firmware stima la durata del brano dal bitrate del
@@ -40,7 +52,7 @@
 import { spawn } from "node:child_process";
 import { getFfmpegPathSync, getFfprobePathSync } from "../ffmpeg/paths";
 import { writeAlbumCover, writeCoverFromUrl } from "./cover";
-import { mkdir, stat } from "node:fs/promises";
+import { mkdir, open, readdir, readFile, stat } from "node:fs/promises";
 import { existsSync } from "node:fs";
 import { basename, extname, join, parse as parsePath } from "node:path";
 import type {
@@ -105,6 +117,8 @@ interface SourceInfo {
   sampleRate: number | null;
   /** Canali del sorgente: un mono non va gonfiato a stereo. */
   channels: number | null;
+  /** Bit per campione (lossless), null se ffprobe non lo dice. */
+  bits: number | null;
 }
 
 // Codec audio considerati lossless: vengono sempre transcodati a CBR 320.
@@ -137,7 +151,7 @@ function probeSource(sourcePath: string): Promise<SourceInfo> {
       "-v", "error",
       "-print_format", "json",
       "-show_entries",
-      "stream=codec_name,codec_type,bit_rate,sample_rate,channels:format=duration,bit_rate",
+      "stream=codec_name,codec_type,bit_rate,sample_rate,channels,bits_per_raw_sample,bits_per_sample,sample_fmt:format=duration,bit_rate",
       "-select_streams", "a:0",
       sourcePath,
     ];
@@ -146,7 +160,7 @@ function probeSource(sourcePath: string): Promise<SourceInfo> {
     p.stdout.on("data", (d: Buffer) => (out += d.toString()));
     const vuoto: SourceInfo = {
       durationSec: null, codec: null, bitrateKbps: null,
-      sampleRate: null, channels: null,
+      sampleRate: null, channels: null, bits: null,
     };
     p.on("error", () => resolve(vuoto));
     p.on("close", (code) => {
@@ -158,6 +172,9 @@ function probeSource(sourcePath: string): Promise<SourceInfo> {
             bit_rate?: string;
             sample_rate?: string;
             channels?: number;
+            bits_per_raw_sample?: string;
+            bits_per_sample?: number;
+            sample_fmt?: string;
           }[];
           format?: { duration?: string; bit_rate?: string };
         };
@@ -183,7 +200,14 @@ function probeSource(sourcePath: string): Promise<SourceInfo> {
         const channels = Number.isFinite(ch) && (ch as number) > 0
           ? (ch as number) : null;
 
-        resolve({ durationSec, codec, bitrateKbps, sampleRate, channels });
+        const braw = parseInt(stream?.bits_per_raw_sample ?? "", 10);
+        const bps2 = stream?.bits_per_sample ?? 0;
+        const fmt = stream?.sample_fmt ?? "";
+        const bits = Number.isFinite(braw) && braw > 0 ? braw
+          : bps2 > 0 ? bps2
+          : /^s16/.test(fmt) ? 16 : /^(s32|flt|dbl)/.test(fmt) ? 24 : null;
+
+        resolve({ durationSec, codec, bitrateKbps, sampleRate, channels, bits });
       } catch {
         resolve(vuoto);
       }
@@ -222,6 +246,79 @@ function frequenzaUscita(src: SourceInfo): number {
   return 48000;
 }
 
+// ---------------------------------------------------------------------------
+//  FLAC sul device (firmware V3 0.31)
+// ---------------------------------------------------------------------------
+
+/** Il primo firmware che suona i FLAC. */
+const FW_FLAC = "V3 0.31";
+/** I limiti della sorgente FLAC del firmware (audio_src_flac.c). */
+const FLAC_CANALI_MAX = 2;
+const FLAC_BIT_MAX = 24;
+const FLAC_RATE_MAX = 192000;
+const FLAC_BLOCCO_MAX = 4608;
+
+/** Il device collegato suona i FLAC? Lo dice `fw_version` di `.orion-device`
+ *  (confronto "naturale", come l'aggiornamento del firmware). Senza device
+ *  (esportazione in una cartella) si assume di si': si prepara per il
+ *  firmware nuovo. */
+async function deviceSuonaFlac(mountPath?: string): Promise<boolean> {
+  if (!mountPath) return true;
+  try {
+    const o = JSON.parse(await readFile(join(mountPath, ".orion-device"), "utf8")) as { fw_version?: unknown };
+    const v = typeof o.fw_version === "string" ? o.fw_version : "";
+    return v.localeCompare(FW_FLAC, undefined, { numeric: true, sensitivity: "base" }) >= 0;
+  } catch {
+    return false;
+  }
+}
+
+interface Streaminfo { bloccoMax: number; rate: number; canali: number; bit: number }
+
+/** I 42 byte in testa a un FLAC: "fLaC" e lo STREAMINFO. ffprobe non dice
+ *  il blocco massimo, ed e' proprio il limite di memoria del device. */
+async function leggiStreaminfo(path: string): Promise<Streaminfo | null> {
+  let fh;
+  try {
+    fh = await open(path, "r");
+    const b = Buffer.alloc(42);
+    const { bytesRead } = await fh.read(b, 0, 42, 0);
+    if (bytesRead < 42 || b.toString("latin1", 0, 4) !== "fLaC" || (b[4] & 0x7f) !== 0) return null;
+    return {
+      bloccoMax: (b[10] << 8) | b[11],
+      rate: (b[18] << 12) | (b[19] << 4) | (b[20] >> 4),
+      canali: ((b[20] >> 1) & 0x07) + 1,
+      bit: (((b[20] & 0x01) << 4) | (b[21] >> 4)) + 1,
+    };
+  } catch {
+    return null;
+  } finally {
+    await fh?.close();
+  }
+}
+
+function flacSuonabile(si: Streaminfo | null): boolean {
+  return si !== null && si.canali <= FLAC_CANALI_MAX && si.bit <= FLAC_BIT_MAX &&
+    si.rate <= FLAC_RATE_MAX && si.bloccoMax <= FLAC_BLOCCO_MAX;
+}
+
+/** Codifica FLAC per il device: stereo al massimo, 16 o 24 bit, la frequenza
+ *  del sorgente finche' sta sotto i 192 kHz (oltre si dimezza, restando
+ *  nella sua famiglia), blocchi da 4096. */
+function argsFlac(src: SourceInfo): string[] {
+  let sr = src.sampleRate ?? 48000;
+  while (sr > FLAC_RATE_MAX) sr = sr / 2;
+  const canali = Math.min(FLAC_CANALI_MAX, Math.max(1, src.channels ?? 2));
+  const a24 = (src.bits ?? 16) > 16;
+  return [
+    "-ar", String(sr),
+    "-ac", String(canali),
+    ...(a24 ? ["-sample_fmt", "s32", "-bits_per_raw_sample", "24"] : ["-sample_fmt", "s16"]),
+    "-c:a", "flac",
+    "-frame_size", "4096",
+  ];
+}
+
 /** Sceglie gli args ffmpeg per il bitrate in base al sorgente.
  *
  *  - Lossless (FLAC, WAV, ALAC, PCM, …) → CBR 320 kbps.
@@ -257,6 +354,51 @@ interface TrackMeta {
   track?: number;
   /** Titolo pulito da scrivere nel tag ID3 (TIT2). */
   title?: string;
+  /** Solo FLAC: REPLAYGAIN_TRACK_GAIN in dB (riferimento -18 LUFS). */
+  replayGainDb?: number;
+  /** Solo FLAC: REPLAYGAIN_ALBUM_GAIN in dB, uguale per tutto l'album. */
+  replayGainAlbumDb?: number;
+}
+
+/** Loudness integrata (EBU R128) del file, in LUFS; null se ffmpeg non la
+ *  dice. Una decodifica intera: pochi secondi per brano.
+ *
+ *  ⚠️ Serve perche' i FLAC arrivano sul device come sono masterizzati
+ *  (-8..-10 LUFS), mentre gli MP3 la Companion li normalizzava a -14: allo
+ *  stesso volume i passaggi pieni facevano saturare l'ampli delle cuffie
+ *  (provato al banco il 6/12/2026). Il firmware legge il tag e abbassa il
+ *  brano al livello degli MP3; l'audio del file non si tocca. */
+function misuraLufs(path: string): Promise<number | null> {
+  return lufsDaFfmpeg(["-i", path, "-af", "ebur128"]);
+}
+
+/** Loudness dell'album intero: i brani in fila, come un brano solo. E' la
+ *  definizione di ReplayGain 2 per l'album (R128 sul concatenato, col suo
+ *  gating). Ogni ingresso passa a 48 kHz stereo, perche' concat vuole lo
+ *  stesso formato e un album puo' mescolare frequenze. Il firmware usa il
+ *  guadagno dell'album quando c'e': i brani piano restano piano. */
+function misuraLufsAlbum(paths: string[]): Promise<number | null> {
+  const ingressi = paths.flatMap((p) => ["-i", p]);
+  const prep = paths.map((_, i) =>
+    `[${i}:a:0]aresample=48000,aformat=sample_fmts=fltp:channel_layouts=stereo[a${i}]`).join(";");
+  const fila = paths.map((_, i) => `[a${i}]`).join("");
+  return lufsDaFfmpeg([...ingressi, "-filter_complex",
+    `${prep};${fila}concat=n=${paths.length}:v=0:a=1,ebur128`]);
+}
+
+function lufsDaFfmpeg(args: string[]): Promise<number | null> {
+  return new Promise((resolve) => {
+    let err = "";
+    const p = spawn(getFfmpegPathSync(), ["-hide_banner", "-nostats", ...args, "-f", "null", "-"]);
+    p.stderr.on("data", (d: Buffer) => { err = (err + d.toString()).slice(-4000); });
+    p.on("error", () => resolve(null));
+    p.on("close", () => {
+      const i = err.lastIndexOf("Summary:");
+      const m = (i >= 0 ? err.slice(i) : "").match(/I:\s+(-?\d+(?:\.\d+)?)\s+LUFS/);
+      const v = m ? parseFloat(m[1]) : NaN;
+      resolve(Number.isFinite(v) && v > -70 ? v : null);
+    });
+  });
 }
 
 function convertOne(
@@ -267,8 +409,10 @@ function convertOne(
   encoderArgs: string[],
   meta: TrackMeta,
   onPercent: (pct: number) => void,
-  /** `null` = copia il flusso senza ricodificare (sorgente gia' MP3). */
+  /** `null` = copia il flusso senza ricodificare (sorgente gia' MP3 o FLAC). */
   codifica: { sampleRate: number; channels: number } | null,
+  /** Al posto della codifica MP3: la codifica FLAC (argsFlac). */
+  argsFlacUscita: string[] | null = null,
 ): Promise<{ ok: boolean; error?: string }> {
   return new Promise((resolve) => {
     const af = `loudnorm=I=${targetLufs}:TP=-1:LRA=11`;
@@ -297,15 +441,23 @@ function convertOne(
       ...encoderArgs,
     ];
 
+    const flacOut = outputPath.toLowerCase().endsWith(".flac");
     const args = [
-      ...(codifica === null ? argsCopia : argsCodifica),
-      "-id3v2_version", "3",
+      ...(argsFlacUscita !== null ? ["-y", "-i", inputPath, "-vn", ...argsFlacUscita]
+        : codifica === null ? argsCopia : argsCodifica),
+      // ID3 solo per gli MP3; in un FLAC "track" e "title" diventano i
+      // Vorbis comment TRACKNUMBER e TITLE.
+      ...(flacOut ? [] : ["-id3v2_version", "3"]),
       // Metadata per il player del firmware: il numero traccia preserva
       // l'ordine dell'album (il device altrimenti ordina per nome file), il
       // titolo riflette il nome pulito. artist/album restano dai tag sorgente
       // (ffmpeg copia i metadata globali per default).
       ...(meta.track != null ? ["-metadata", `track=${meta.track}`] : []),
       ...(meta.title ? ["-metadata", `title=${meta.title}`] : []),
+      ...(flacOut && meta.replayGainDb != null
+        ? ["-metadata", `REPLAYGAIN_TRACK_GAIN=${meta.replayGainDb.toFixed(2)} dB`] : []),
+      ...(flacOut && meta.replayGainAlbumDb != null
+        ? ["-metadata", `REPLAYGAIN_ALBUM_GAIN=${meta.replayGainAlbumDb.toFixed(2)} dB`] : []),
       outputPath,
     ];
 
@@ -367,12 +519,13 @@ function sanitizeFilename(name: string): string {
 function buildOutputPath(
   targetDir: string,
   job: Mp3JobInput,
+  ext: ".mp3" | ".flac" = ".mp3",
 ): string {
   const parsed = parsePath(job.sourcePath);
   const baseName = sanitizeFilename(
     (job.outputBaseName ?? parsed.name).trim() || parsed.name,
   );
-  return join(targetDir, `${baseName}.mp3`);
+  return join(targetDir, `${baseName}${ext}`);
 }
 
 /** Estrae il numero di traccia dal nome file originale (es. "01 Title",
@@ -394,6 +547,28 @@ function cleanTitle(job: Mp3JobInput): string {
 /** Risolve la directory di output:
  *  - device:   <mountPath>/music/<folder>
  *  - locale:   <localOutDir>/<folder>   (default ~/Documents/Orion/music-export/<folder>) */
+/** Lo stesso genere (o artista, o album) scritto in un altro modo — "rock"
+ *  e "Rock", "Hip  Hop" e "Hip Hop" — non deve diventare una seconda cartella
+ *  sul device: si riusa quella che c'e', livello per livello. */
+async function riusaCartelle(base: string, folder: string): Promise<string> {
+  const norma = (s: string) => s.normalize("NFC").trim().replace(/\s+/g, " ").toLowerCase();
+  const out: string[] = [];
+  let dir = base;
+  for (const parte of folder.split("/").filter(Boolean)) {
+    let scelta = parte;
+    try {
+      const e = (await readdir(dir, { withFileTypes: true })).find(
+        (d) => d.isDirectory() && norma(d.name) === norma(parte));
+      if (e) scelta = e.name;
+    } catch {
+      /* cartella che non c'e' ancora: si crea col nome dato */
+    }
+    out.push(scelta);
+    dir = join(dir, scelta);
+  }
+  return out.join("/");
+}
+
 function resolveTargetDir(req: Mp3ConvertRequest, folder: string): string {
   if (req.mountPath) {
     return join(req.mountPath, "music", folder);
@@ -417,12 +592,34 @@ export async function convertAndUpload(
   req: Mp3ConvertRequest,
   emit: Mp3ProgressEmitter,
 ): Promise<Mp3ConvertResponse> {
-  const folder = sanitizeFolder(req.folder);
+  let folder = sanitizeFolder(req.folder);
+  if (req.mountPath) folder = await riusaCartelle(join(req.mountPath, "music"), folder);
   const targetDir = resolveTargetDir(req, folder);
+  const suonaFlac = await deviceSuonaFlac(req.mountPath);
   await ensureDir(targetDir);
   const lufs = req.targetLufs ?? DEFAULT_LUFS;
 
   const results: Mp3JobResult[] = [];
+
+  /* Il guadagno dell'album, misurato prima del giro sui brani che finiranno
+     in FLAC (una richiesta e' un album: una cartella, una copertina). Con un
+     brano solo non si scrive: sarebbe uguale a quello della traccia. */
+  let replayGainAlbumDb: number | undefined;
+  if (suonaFlac && req.jobs.length > 1) {
+    const daFlac: string[] = [];
+    for (const job of req.jobs) {
+      const s = await probeSource(job.sourcePath).catch(() => null);
+      if (!s || s.codec === null) continue;
+      const lossless = LOSSLESS_CODECS.has(s.codec);
+      const copia = s.codec === "flac" && flacSuonabile(await leggiStreaminfo(job.sourcePath));
+      if (copia || lossless) daFlac.push(job.sourcePath);
+    }
+    if (daFlac.length > 1) {
+      emit({ jobIndex: 0, sourcePath: daFlac[0], phase: "probe" });
+      const l = await misuraLufsAlbum(daFlac);
+      if (l !== null) replayGainAlbumDb = -18 - l;
+    }
+  }
 
   for (let i = 0; i < req.jobs.length; i++) {
     const job = req.jobs[i];
@@ -451,9 +648,18 @@ export async function convertAndUpload(
     }
 
     const source = await probeSource(job.sourcePath);
-    const copia = siCopia(source);
+    const lossless = source.codec !== null && LOSSLESS_CODECS.has(source.codec);
+    /* Le tre strade (vedi in testa): copia, FLAC, MP3. */
+    const copiaFlac = suonaFlac && source.codec === "flac" &&
+      flacSuonabile(await leggiStreaminfo(job.sourcePath));
+    const inFlac = suonaFlac && lossless && !copiaFlac;
+    const copia = siCopia(source) || copiaFlac;
     const encoder = pickEncoderArgs(source);
-    const outputPath = await uniquePath(buildOutputPath(targetDir, job));
+    const outputPath = await uniquePath(
+      buildOutputPath(targetDir, job, (copiaFlac || inFlac) ? ".flac" : ".mp3"));
+    /* ReplayGain 2: il guadagno che porta il brano a -18 LUFS. */
+    const lufsSrc = (copiaFlac || inFlac) ? await misuraLufs(job.sourcePath) : null;
+    const replayGainDb = lufsSrc !== null ? -18 - lufsSrc : undefined;
 
     /* ⚠️ I canali non si gonfiano: un mono che diventa stereo raddoppia il
        file per niente, e il firmware il mono lo suona. Si taglia solo
@@ -480,7 +686,8 @@ export async function convertAndUpload(
       source.durationSec,
       lufs,
       encoder.args,
-      { track: trackNo, title: cleanTitle(job) },
+      { track: trackNo, title: cleanTitle(job), replayGainDb,
+        replayGainAlbumDb: (copiaFlac || inFlac) ? replayGainAlbumDb : undefined },
       (pct) =>
         emit({
           jobIndex: i,
@@ -489,6 +696,7 @@ export async function convertAndUpload(
           percent: pct,
         }),
       copia ? null : { sampleRate: frequenzaUscita(source), channels: canali },
+      inFlac ? argsFlac(source) : null,
     );
 
     if (!r.ok) {

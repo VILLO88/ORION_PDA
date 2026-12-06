@@ -1,6 +1,36 @@
 # Changelog
 
 
+## [0.15.0] — 6 dicembre 2026: FLAC sul device e codice delle app pubblico
+
+**Il codice delle app e' pubblico.** Ogni app approvata nello store finisce
+anche su GitHub, nel repo pubblico di ORION (cartella `apps/`), cosi' chiunque
+puo' leggerla, farne un fork e migliorarla. Pubblicando si sceglie la licenza
+(MIT di default); chi ha un'app vecchia la sceglie da **My apps**. Nella
+pagina di ogni app ci sono due pulsanti nuovi: **Download** salva i file
+dell'app in uno zip, **Source** apre il suo codice su GitHub.
+
+**I FLAC arrivano su ORION cosi' come sono.** Dal firmware V3 0.31 il
+device suona i FLAC da solo, anche quelli ad alta risoluzione (fino a
+24 bit e 192 kHz). La Companion quindi non li converte piu' in MP3: li
+copia, riscrivendo solo il numero di traccia e il titolo. Gli altri formati
+senza perdita (ALAC, WAV, APE...) diventano FLAC invece di MP3, sempre
+senza perdita; AAC, OGG e OPUS diventano MP3 come prima. Con un ORION che
+ha il firmware vecchio non cambia niente.
+
+Nuovo anche questo: se sul device c'e' gia' il genere "Rock" e scrivi
+"rock", la musica va nella cartella che c'e' invece di crearne una
+seconda. Vale anche per artista e album.
+
+**Il volume dei FLAC e' allineato a quello degli MP3.** La Companion misura
+quanto e' forte ogni FLAC e lo scrive nel file come tag ReplayGain (l'audio
+non viene toccato). ORION lo legge e abbassa i brani masterizzati forti allo
+stesso livello degli MP3: senza, allo stesso volume, i passaggi pieni
+facevano saturare l'uscita delle cuffie. Per un album intero scrive anche il
+guadagno dell'album, misurato su tutti i brani insieme: ORION usa quello, cosi'
+i brani piano restano piano rispetto a quelli forti, come nel disco.
+
+
 ## [0.14.1] — 6 dicembre 2026
 
 **"Try" funziona anche con le app di sistema.** L'emulatore dentro la
