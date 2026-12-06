@@ -1,0 +1,104 @@
+{
+  "apps": [
+    {
+      "slug": "bricks",
+      "title": "Bricks",
+      "summary": "a brick breaker with a title screen, high scores and three difficulty levels.",
+      "category": "games",
+      "system": false,
+      "author": "VILLO88",
+      "license": "MIT",
+      "version": "1.0.0"
+    },
+    {
+      "slug": "calendar",
+      "title": "Calendar",
+      "summary": "Your calendar from the Mac, plus appointments with alarms you add on ORION",
+      "category": "office",
+      "system": true,
+      "author": "VILLO88",
+      "license": "MIT",
+      "version": "1.0.0"
+    },
+    {
+      "slug": "ebook",
+      "title": "Ebook",
+      "summary": "Read the books in /books, and pick up where you left off",
+      "category": "office",
+      "system": true,
+      "author": "VILLO88",
+      "license": "MIT",
+      "version": "1.0.0"
+    },
+    {
+      "slug": "gps",
+      "title": "GPS",
+      "summary": "Fix, satellites, signal and position from the built-in GPS",
+      "category": "radio",
+      "system": true,
+      "author": "VILLO88",
+      "license": "MIT",
+      "version": "1.0.0"
+    },
+    {
+      "slug": "mesh",
+      "title": "Mesh",
+      "summary": "Chat on the LoRa mesh: channels, direct messages, nodes and a map",
+      "category": "radio",
+      "system": true,
+      "author": "VILLO88",
+      "license": "MIT",
+      "version": "1.0.0"
+    },
+    {
+      "slug": "music",
+      "title": "Music",
+      "summary": "Your music library in /music, and it keeps playing while you do other things",
+      "category": "music",
+      "system": true,
+      "author": "VILLO88",
+      "license": "MIT",
+      "version": "1.0.0"
+    },
+    {
+      "slug": "recorder",
+      "title": "Recorder",
+      "summary": "Record from the built-in or the headset microphone, and listen back",
+      "category": "music",
+      "system": true,
+      "author": "VILLO88",
+      "license": "MIT",
+      "version": "1.0.0"
+    },
+    {
+      "slug": "tuner",
+      "title": "Tuner",
+      "summary": "a guitar tuner",
+      "category": "music",
+      "system": false,
+      "author": "VILLO88",
+      "license": "MIT",
+      "version": "1.1.0"
+    },
+    {
+      "slug": "video",
+      "title": "Video",
+      "summary": "Watch the .bin and .av videos in /video",
+      "category": "other",
+      "system": true,
+      "author": "VILLO88",
+      "license": "MIT",
+      "version": "1.0.0"
+    },
+    {
+      "slug": "wiki",
+      "title": "Wiki",
+      "summary": "Wikipedia offline, in the ORION Wiki format.",
+      "category": "utility",
+      "system": false,
+      "author": "VILLO88",
+      "license": "MIT",
+      "version": "1.0.0"
+    }
+  ]
+}

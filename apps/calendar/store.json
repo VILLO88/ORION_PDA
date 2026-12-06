@@ -1,0 +1,16 @@
+{
+  "slug": "calendar",
+  "title": "Calendar",
+  "summary": "Your calendar from the Mac, plus appointments with alarms you add on ORION",
+  "description": "The calendar that comes with ORION. Month, day and event views of the calendar the Companion syncs from your Mac, and the reminders sound half an hour before, even with ORION switched off.\n\nYou can also add your own appointments on ORION: N for a new one, E to change it, DEL to delete it. Each one can have an alarm (at the start, minutes or hours before, or the day before), which rings even with the app closed. These appointments stay on ORION for now: they are not sent back to your Mac.",
+  "category": "office",
+  "system": true,
+  "author": "VILLO88",
+  "license": "MIT",
+  "version": "1.0.0",
+  "sha256": "9210a97d32523dbd6d9e61386d0ee02ef84ae299c9dd0c5408f15fbb07575d61",
+  "minApi": "0.5.0",
+  "changelog": "First version as an app on the card (until firmware V3 0.29 it was built into the firmware).",
+  "approvedAt": "2026-12-05T22:46:51.291Z",
+  "store": "https://orion-store.villanimatteo88.workers.dev/v1/apps/calendar"
+}

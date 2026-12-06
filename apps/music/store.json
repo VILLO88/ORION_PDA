@@ -1,0 +1,16 @@
+{
+  "slug": "music",
+  "title": "Music",
+  "summary": "Your music library in /music, and it keeps playing while you do other things",
+  "description": "The music player that comes with ORION. It browses /music by genre, artist and album (the folders the Companion makes), searches as you type, and shows the black player with the cover and the spectrum or VU meter.\n\nThe music doesn't stop when you leave: press ESC and the album keeps going while you write notes, read a book or open another app. PLAY pauses from anywhere, PLAY- and PLAY+ change track, and holding PLAY for two seconds stops everything. It plays through the speaker, the headphones or a Bluetooth speaker, whichever is connected.\n\nThe app is a small loader plus its code in data/ as bytecode. If you want to change it, the source is in the SDK: edit main.lua and run tools/luacomp.",
+  "category": "music",
+  "system": true,
+  "author": "VILLO88",
+  "license": "MIT",
+  "version": "1.0.0",
+  "sha256": "92872b92fa6b23fdc560647158ff6f188390964ee6062f56685a5e5dc293f576",
+  "minApi": "0.6.0",
+  "changelog": "First version as an app on the card (until firmware V3 0.29 it was built into the firmware).",
+  "approvedAt": "2026-12-05T22:46:50.547Z",
+  "store": "https://orion-store.villanimatteo88.workers.dev/v1/apps/music"
+}

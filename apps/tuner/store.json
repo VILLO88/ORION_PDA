@@ -1,0 +1,16 @@
+{
+  "slug": "tuner",
+  "title": "Tuner",
+  "summary": "a guitar tuner",
+  "description": "Keys: LEFT/RIGHT choose a string or AUTO, UP/DOWN the tuning (standard,\ndrop D, open G, ... and chromatic), + and - move the reference A4 by 1 Hz,\nESC quits. Tuning and A4 are remembered. A cover is shown for five seconds\nat the start; any key skips it.\n\nHow it reacts: a pitch estimate every 40 ms , a median of three and a smoothing filter on the estimates, and a needle that\nfollows the filtered value as a damped spring at 30 frames per second, so it glides instead of jumping. A note change needs two estimates in a row,\nand when the string dies away the needle holds the last reading for a moment before returning to the centre.",
+  "category": "music",
+  "system": false,
+  "author": "VILLO88",
+  "license": "MIT",
+  "version": "1.1.0",
+  "sha256": "891658a2655d807cabe25be72b0adaa7a57404d670128ba6b3c0f15089ae183b",
+  "minApi": "0.3.0",
+  "changelog": "",
+  "approvedAt": "2026-11-27T12:34:12.189Z",
+  "store": "https://orion-store.villanimatteo88.workers.dev/v1/apps/tuner"
+}

@@ -1,0 +1,16 @@
+{
+  "slug": "mesh",
+  "title": "Mesh",
+  "summary": "Chat on the LoRa mesh: channels, direct messages, nodes and a map",
+  "description": "The Meshtastic chat for ORION boards with the LoRa radio (the MESH version). Talk on your channels or directly to a node, see who's around and how far, look at the radar map and the GPS page of the node, and set the node's Bluetooth and hop limit.\n\nThe radio keeps listening when you leave the app, and ORION sleeps between messages, waking up for each one. On a board without the radio the app tells you so.\n\nLike Music, it's a loader plus bytecode in data/; the source is in the SDK.",
+  "category": "radio",
+  "system": true,
+  "author": "VILLO88",
+  "license": "MIT",
+  "version": "1.0.0",
+  "sha256": "a90ef8ebe494ff8207b4d9aa3fe0903fe8b3ad66437515dfc7d6da4140ebeaed",
+  "minApi": "0.8.0",
+  "changelog": "First version as an app on the card (until firmware V3 0.29 it was built into the firmware).",
+  "approvedAt": "2026-12-05T22:46:51.761Z",
+  "store": "https://orion-store.villanimatteo88.workers.dev/v1/apps/mesh"
+}

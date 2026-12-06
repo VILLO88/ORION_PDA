@@ -1,0 +1,16 @@
+{
+  "slug": "video",
+  "title": "Video",
+  "summary": "Watch the .bin and .av videos in /video",
+  "description": "The video player that comes with ORION. It lists /video and plays the films the Companion converts for the screen, with sound for .av files.\n\nWhile it plays: ENTER or PLAY pauses, LEFT and RIGHT jump 10 seconds, UP and DOWN a minute, ESC stops. At the end it tells you how many frames it played and dropped.",
+  "category": "other",
+  "system": true,
+  "author": "VILLO88",
+  "license": "MIT",
+  "version": "1.0.0",
+  "sha256": "a532d8863e069cd72cab73a2e46f12ad8b935d7f3d35493bda86227c6e51151d",
+  "minApi": "0.7.0",
+  "changelog": "First version as an app on the card (until firmware V3 0.29 it was built into the firmware).",
+  "approvedAt": "2026-12-05T22:46:51.524Z",
+  "store": "https://orion-store.villanimatteo88.workers.dev/v1/apps/video"
+}

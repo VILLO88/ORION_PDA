@@ -1,0 +1,16 @@
+{
+  "slug": "recorder",
+  "title": "Recorder",
+  "summary": "Record from the built-in or the headset microphone, and listen back",
+  "description": "The voice recorder that comes with ORION. ENTER on New recording starts, ENTER again stops and asks for a name. The big timer and the level meter tell you it's working; UP and DOWN change the sensitivity while you record.\n\nWith a headset plugged in it asks which microphone to use. Press ESC and the recording carries on in the background (a dot in the status bar), so you can take notes while it runs. Your recordings are WAV files in /records: ENTER plays one back, R renames it, DEL deletes it.",
+  "category": "music",
+  "system": true,
+  "author": "VILLO88",
+  "license": "MIT",
+  "version": "1.0.0",
+  "sha256": "13428deec23c377f24da2dec7e2c87f44bd1acbc518aeadf872679fba245dea0",
+  "minApi": "0.6.0",
+  "changelog": "First version as an app on the card (until firmware V3 0.29 it was built into the firmware).",
+  "approvedAt": "2026-12-05T22:46:50.789Z",
+  "store": "https://orion-store.villanimatteo88.workers.dev/v1/apps/recorder"
+}

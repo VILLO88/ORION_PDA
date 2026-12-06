@@ -1,0 +1,16 @@
+{
+  "slug": "wiki",
+  "title": "Wiki",
+  "summary": "Wikipedia offline, in the ORION Wiki format.",
+  "description": "The data is made on a computer by the Companion (Wikipedia page) from a\nKiwix ZIM and goes on the card under wiki/<name>/. The format, and why it is\nbuilt that way, is in wiki/FORMATO.md.\n\nSEARCH: type a title, the list follows; UP/DOWN pick, ENTER opens.\nMENU: the articles near where you are, from the GPS (orion.mesh), nearest\nfirst, with distance and direction; the list follows you as you walk, and\nsays when the node's position is an old one.\nREADING: LEFT/RIGHT turn the page, UP/DOWN move between the links on\nthe page, ENTER follows one, ESC goes back, SEARCH searches again.\n\nEverything is read from the card a piece at a time: a page is one seek\nand one 3 KB read, so a 200 KB article costs no memory. Needs seek, i.e.\nAPI 0.3.0.",
+  "category": "utility",
+  "system": false,
+  "author": "VILLO88",
+  "license": "MIT",
+  "version": "1.0.0",
+  "sha256": "5f836248453baccc30e19effc4d2e7d56d3d2c2c43e1b1052701735e387e9d56",
+  "minApi": "0.3.0",
+  "changelog": "",
+  "approvedAt": "2026-11-27T08:05:14.358Z",
+  "store": "https://orion-store.villanimatteo88.workers.dev/v1/apps/wiki"
+}

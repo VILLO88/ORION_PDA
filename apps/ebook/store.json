@@ -1,0 +1,16 @@
+{
+  "slug": "ebook",
+  "title": "Ebook",
+  "summary": "Read the books in /books, and pick up where you left off",
+  "description": "The book reader that comes with ORION. It opens the .pdar books the Companion makes from EPUB files, with bold text, accents and pictures, and remembers the page of every book.\n\nLEFT and RIGHT turn the page, ENTER tells you where you are. After a second and a half without touching anything ORION goes to sleep on the page, so a book lasts a long time on one charge.",
+  "category": "office",
+  "system": true,
+  "author": "VILLO88",
+  "license": "MIT",
+  "version": "1.0.0",
+  "sha256": "f5805d61e314606a2fedf9f7a2af8aa704d39c63021ff8a1e164e6f591b8ab4b",
+  "minApi": "0.5.0",
+  "changelog": "First version as an app on the card (until firmware V3 0.29 it was built into the firmware).",
+  "approvedAt": "2026-12-05T22:46:51.051Z",
+  "store": "https://orion-store.villanimatteo88.workers.dev/v1/apps/ebook"
+}

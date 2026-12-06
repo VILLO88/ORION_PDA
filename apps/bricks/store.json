@@ -1,0 +1,16 @@
+{
+  "slug": "bricks",
+  "title": "Bricks",
+  "summary": "a brick breaker with a title screen, high scores and three difficulty levels.",
+  "description": "Keys: arrows move, ENTER launches the ball, ESC goes back to the title.\n\nHow it draws: each frame it works out one vertical strip that covers\neverything that moved (ball, paddle, a broken brick), redraws that strip\nfrom scratch and sends only that with present_area.",
+  "category": "games",
+  "system": false,
+  "author": "VILLO88",
+  "license": "MIT",
+  "version": "1.0.0",
+  "sha256": "9a3f7c703ef71e2d8c21bc80037ceb417cdb9c8828542f72785a85d5383bda55",
+  "minApi": "0.3.0",
+  "changelog": "",
+  "approvedAt": "2026-11-25T13:56:27.966Z",
+  "store": "https://orion-store.villanimatteo88.workers.dev/v1/apps/bricks"
+}

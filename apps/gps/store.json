@@ -1,0 +1,16 @@
+{
+  "slug": "gps",
+  "title": "GPS",
+  "summary": "Fix, satellites, signal and position from the built-in GPS",
+  "description": "The GPS page for ORION boards without the LoRa radio (the BASE version). It shows the fix, the satellites in use and in view with a bar for each one, the signal, the position, altitude and UTC time. If the fix is lost it keeps the last position and tells you how long ago.\n\nIt can also tell the three usual problems apart: no data at all (a wire), data it can't read (soldering or speed), and good data without a fix (sky or antenna). The GPS is on only while the app is open, and turns off when you leave.",
+  "category": "radio",
+  "system": true,
+  "author": "VILLO88",
+  "license": "MIT",
+  "version": "1.0.0",
+  "sha256": "21e3b688dcb3fb23c867b7f6da6cc360c6cf90a4849a1ec7115e593e4c051f97",
+  "minApi": "0.7.0",
+  "changelog": "First version as an app on the card (until firmware V3 0.29 it was built into the firmware).",
+  "approvedAt": "2026-12-05T22:46:52.003Z",
+  "store": "https://orion-store.villanimatteo88.workers.dev/v1/apps/gps"
+}
