@@ -1,0 +1,48 @@
+name: Apps from the store
+
+# Copies the approved apps of the ORION App Store into apps/, so that their
+# code is public and anyone can fork it. The store does not know this repo
+# exists: this workflow pulls from its public export (/v1/export) and only
+# apps whose author chose a licence are there.
+#
+#   - every hour
+#   - manual run (Actions tab), right after approving an app
+on:
+  schedule:
+    - cron: '17 * * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: apps-mirror
+  cancel-in-progress: false
+
+jobs:
+  mirror:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - name: Copy the approved apps
+        id: copy
+        run: python3 .github/scripts/mirror_apps.py
+      # An app that cannot be copied fails the run, but after the others
+      # are committed: one broken package must not hold back the rest.
+      - name: Commit
+        if: ${{ !cancelled() }}
+        env:
+          MSG: ${{ steps.copy.outputs.message }}
+        run: |
+          git add -A apps
+          if git diff --cached --quiet; then
+            echo "nothing changed"
+            exit 0
+          fi
+          git config user.name "ORION App Store"
+          git config user.email "orion-app-store@users.noreply.github.com"
+          git commit -q -m "apps: ${MSG:-index}"
+          git push
+      - name: Report the apps that were not copied
+        if: steps.copy.outcome == 'failure'
+        run: exit 1

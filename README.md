@@ -9,6 +9,7 @@ is reflective, with no backlight, and reads well in daylight.
 | [`sdk/`](sdk/) | the SDK for writing apps in Lua: emulator, runtime, tools, examples |
 | [`companion/`](companion/) | Orion Companion, the desktop app: music, video, ebook and Wikipedia conversion, files, notes, calendar, firmware updates, and the **App Store** for Lua apps (with a built-in ORION emulator) |
 | [`firmware/`](firmware/) | firmware updates |
+| [`apps/`](apps/) | every app approved in the App Store, with its code: read it, fork it, improve it |
 
 The documentation (guide and API reference, in English and Italian) is at
 **[orionpda.org/sdk](https://orionpda.org/sdk)**.
@@ -27,4 +28,5 @@ the App Store from the Companion: [`companion/APP_STORE.md`](companion/APP_STORE
 
 ## License
 
-MIT, see [`LICENSE`](LICENSE).
+MIT, see [`LICENSE`](LICENSE). The apps in [`apps/`](apps/) each carry the
+licence their author picked, in their own `LICENSE` file.
