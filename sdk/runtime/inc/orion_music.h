@@ -48,6 +48,8 @@ void orion_music_hw_resume(void);
 bool orion_music_hw_busy(void);
 int  orion_music_hw_pos_ms(void);
 int  orion_music_hw_len_ms(void);
+/** Jumps to `ms` in the loaded track. false if the format cannot seek. */
+bool orion_music_hw_seek_ms(int ms);
 /** Levels 0..1000; false when silent. */
 bool orion_music_hw_levels(int *l, int *r);
 /** dB per band, up to n bands. @return bands written, 0 if silent. */

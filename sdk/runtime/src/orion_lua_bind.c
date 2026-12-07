@@ -649,6 +649,12 @@ static int l_mu_toggle(lua_State *L) { (void)L; o->music->toggle(); return 0; }
 static int l_mu_stop(lua_State *L)   { (void)L; o->music->stop();   return 0; }
 static int l_mu_next(lua_State *L)   { lua_pushboolean(L, o->music->next() == ORION_OK); return 1; }
 static int l_mu_prev(lua_State *L)   { lua_pushboolean(L, o->music->prev() == ORION_OK); return 1; }
+/* seek(ms) -> true, or false when the track's format cannot (only FLAC can) */
+static int l_mu_seek(lua_State *L)
+{
+    lua_pushboolean(L, o->music->seek_ms((int)luaL_checkinteger(L, 1)) == ORION_OK);
+    return 1;
+}
 
 /* info() -> {state, index, count, path, pos, len} */
 static int l_mu_info(lua_State *L)
@@ -1220,7 +1226,7 @@ static const luaL_Reg MUSIC[] = {
     {"play", l_mu_play}, {"pause", l_mu_pause}, {"resume", l_mu_resume},
     {"toggle", l_mu_toggle}, {"stop", l_mu_stop}, {"next", l_mu_next},
     {"prev", l_mu_prev}, {"info", l_mu_info}, {"path", l_mu_path},
-    {"levels", l_mu_levels}, {"spectrum", l_mu_spectrum},
+    {"levels", l_mu_levels}, {"spectrum", l_mu_spectrum}, {"seek", l_mu_seek},
     {NULL, NULL}
 };
 
@@ -1878,15 +1884,31 @@ static const luaL_Reg BLE[] = {
  */
 static void mesh_id(char *out, uint32_t num) { snprintf(out, 12, "!%08lx", (unsigned long)num); }
 
-static void mesh_nodo(lua_State *L, const orion_mesh_node_t *n, bool pos)
+/* `leggero` (nodes(true, true), API 0.10.0): only what a map draws, the
+   number, the short name, when it was heard and where it is. A full node
+   is three times the memory, and 80 of them with the map module were over
+   the 128 KB of an app on the board (6/12/2026). */
+static void mesh_nodo(lua_State *L, const orion_mesh_node_t *n, bool pos, bool leggero)
 {
     char id[12];
 
-    mesh_id(id, n->num);
     lua_pushinteger(L, (lua_Integer)(int32_t)n->num); lua_setfield(L, -2, "num");
+    lua_pushstring(L, n->short_name);                 lua_setfield(L, -2, "short_name");
+    if (leggero)
+    {
+        if (n->heard_s >= 0) { lua_pushinteger(L, n->heard_s); lua_setfield(L, -2, "heard"); }
+        if (n->pos_ok)
+        {
+            lua_pushinteger(L, n->lat_e7); lua_setfield(L, -2, "lat_e7");
+            lua_pushinteger(L, n->lon_e7); lua_setfield(L, -2, "lon_e7");
+            if (n->pos_age_s >= 0) { lua_pushinteger(L, n->pos_age_s); lua_setfield(L, -2, "pos_age"); }
+            lua_pushinteger(L, n->pos_err_m); lua_setfield(L, -2, "pos_err");
+        }
+        return;
+    }
+    mesh_id(id, n->num);
     lua_pushstring(L, id);                            lua_setfield(L, -2, "id");
     lua_pushstring(L, n->long_name);                  lua_setfield(L, -2, "long_name");
-    lua_pushstring(L, n->short_name);                 lua_setfield(L, -2, "short_name");
     if (n->snr_ok)       { lua_pushnumber(L, n->snr);         lua_setfield(L, -2, "snr"); }
     if (n->last_heard)   { lua_pushinteger(L, (lua_Integer)n->last_heard); lua_setfield(L, -2, "last_heard"); }
     if (n->hops >= 0)    { lua_pushinteger(L, n->hops);       lua_setfield(L, -2, "hops"); }
@@ -1929,7 +1951,7 @@ static int l_me_me(lua_State *L)
 
     if (!o->mesh->me(&n)) { lua_pushnil(L); return 1; }
     lua_newtable(L);
-    mesh_nodo(L, &n, true);
+    mesh_nodo(L, &n, true, false);
     return 1;
 }
 
@@ -1939,6 +1961,7 @@ static int l_me_nodes(lua_State *L)
     orion_mesh_node_t n;
     int               k = 0;
     const bool        pos = lua_toboolean(L, 1);
+    const bool        leggero = pos && lua_toboolean(L, 2);
 
     lua_createtable(L, pos ? 0 : tot, 0);
     for (int i = 0; i < tot; i++)
@@ -1946,8 +1969,8 @@ static int l_me_nodes(lua_State *L)
         if (!o->mesh->node(i, &n)) continue;
         /* nodes(true): the map, which needs only those with a position */
         if (pos && !n.pos_ok) continue;
-        lua_newtable(L);
-        mesh_nodo(L, &n, pos);
+        lua_createtable(L, 0, leggero ? 7 : 14);
+        mesh_nodo(L, &n, pos, leggero);
         lua_rawseti(L, -2, ++k);
     }
     return 1;
@@ -2050,7 +2073,7 @@ static int l_me_receive(lua_State *L)
         /* the node as it is now, found by number */
         for (int i = 0; i < o->mesh->node_count(); i++)
         {
-            if (o->mesh->node(i, &n) && (n.num == e.from)) { mesh_nodo(L, &n, true); break; }
+            if (o->mesh->node(i, &n) && (n.num == e.from)) { mesh_nodo(L, &n, true, false); break; }
         }
     }
     return 1;
@@ -2108,27 +2131,39 @@ static int l_me_messages(lua_State *L)
     char      id[12];
     int       k = 0;
     /* messages(from, to, channel): only one conversation, filtered here so
-       that the other conversations' texts never reach the heap */
+       that the other conversations' texts never reach the heap.
+       messages(from, to, channel, last) (API 0.10.0): only the newest `last`
+       of them. 64 messages of 200 characters are half of an app's 128 KB on
+       the board, and a chat shows a dozen lines: the Mesh app ran out of
+       memory with a full history (6/12/2026). */
     const bool filtro = (lua_gettop(L) >= 2);
+    const int  ultimi = (int)luaL_optinteger(L, 4, 0);
     uint32_t   conv_to = ORION_MESH_BROADCAST;
     int        conv_ch = 0;
+    int        salta = 0;
 
     if (filtro)
     {
         if (!lua_isnoneornil(L, 2)) mesh_conv(L, 2, &conv_to, &conv_ch);
         else conv_ch = (int)luaL_optinteger(L, 3, 0);
     }
-    lua_createtable(L, filtro ? 0 : tot, 0);
+#define MESH_MIA(mm) ((conv_to == ORION_MESH_BROADCAST) \
+        ? (((mm).to == ORION_MESH_BROADCAST) && ((mm).channel == conv_ch)) \
+        : (((mm).to != ORION_MESH_BROADCAST) && (((mm).from == conv_to) || ((mm).to == conv_to))))
+    if (ultimi > 0)
+    {
+        /* a first pass counts, the second skips the oldest */
+        int n = 0;
+        for (int i = (da < 0) ? 0 : da; i < tot; i++)
+            if (o->mesh->msg(i, &m) && (!filtro || MESH_MIA(m))) n++;
+        salta = (n > ultimi) ? (n - ultimi) : 0;
+    }
+    lua_createtable(L, (filtro || (ultimi > 0)) ? 0 : tot, 0);
     for (int i = (da < 0) ? 0 : da; i < tot; i++)
     {
         if (!o->mesh->msg(i, &m)) continue;
-        if (filtro)
-        {
-            const bool mia = (conv_to == ORION_MESH_BROADCAST)
-                ? ((m.to == ORION_MESH_BROADCAST) && (m.channel == conv_ch))
-                : ((m.to != ORION_MESH_BROADCAST) && ((m.from == conv_to) || (m.to == conv_to)));
-            if (!mia) continue;
-        }
+        if (filtro && !MESH_MIA(m)) continue;
+        if (salta > 0) { salta--; continue; }
         lua_createtable(L, 0, 12);
         lua_pushinteger(L, (lua_Integer)(int32_t)m.from); lua_setfield(L, -2, "from");
         mesh_id(id, m.from); lua_pushstring(L, id);       lua_setfield(L, -2, "from_id");
@@ -2149,6 +2184,7 @@ static int l_me_messages(lua_State *L)
         lua_pushstring(L, m.text);                        lua_setfield(L, -2, "text");
         lua_rawseti(L, -2, ++k);
     }
+#undef MESH_MIA
     return 1;
 }
 
@@ -2189,7 +2225,7 @@ static int l_me_node(lua_State *L)
         if (o->mesh->node(i, &n) && (n.num == num))
         {
             lua_newtable(L);
-            mesh_nodo(L, &n, true);
+            mesh_nodo(L, &n, true, false);
             return 1;
         }
     }

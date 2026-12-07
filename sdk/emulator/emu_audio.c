@@ -563,6 +563,8 @@ void orion_music_hw_resume(void)
 bool orion_music_hw_busy(void)   { return au_playing(); }
 int  orion_music_hw_pos_ms(void) { return au_position(); }
 int  orion_music_hw_len_ms(void) { return au_duration(); }
+/* The emulator plays WAV only, which cannot seek here either. */
+bool orion_music_hw_seek_ms(int ms) { (void)ms; return false; }
 bool orion_music_hw_levels(int *l, int *r)
 {
     if (!ok) { *l = *r = 0; return false; }

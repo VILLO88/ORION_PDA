@@ -16,6 +16,10 @@
  *     the first on(), send() or receive().
  *
  *     ORION_MESH=off ./orion-emu app.lua      a unit without the module
+ *     ORION_MESH_NODES=80 ./orion-emu app.lua  a big network: the seven plus
+ *                                    made-up nodes up to that many (at most
+ *                                    120), for the memory of an app on a
+ *                                    busy mesh like the board's
  *     ORION_GPS=45.4642,9.1900 ./orion-emu app.lua
  *                                    where the simulated GPS says we are
  *                                    (default: the Colosseum, in Rome); the
@@ -54,7 +58,37 @@ static const nodo_t NODI[] = {
     { 0x44556677u, "Base camp",          "BASE",   2.0f, 1,  40, -1400,  -900,  5400 },
     { LONT,        "Nodo lontanissimo",  "LONT", -17.0f, 3,  15, 14000,  9000, 30000 },
 };
-#define N_NODI ((int)(sizeof NODI / sizeof NODI[0]))
+#define N_FISSI ((int)(sizeof NODI / sizeof NODI[0]))
+#define N_MAX   120
+
+/* ORION_MESH_NODES: how many nodes the network has, the seven above first */
+static int n_nodi(void)
+{
+    const char *v = getenv("ORION_MESH_NODES");
+    int n = v ? atoi(v) : 0;
+    if (n <= N_FISSI) return N_FISSI;
+    return (n > N_MAX) ? N_MAX : n;
+}
+#define N_NODI (n_nodi())
+
+/* node i: one of the seven, or a made-up one with full-length names */
+static const nodo_t *nodo_i(int i)
+{
+    static nodo_t extra[N_MAX];
+    static char lunghi[N_MAX][40], corti[N_MAX][5];
+    if (i < N_FISSI) return &NODI[i];
+    nodo_t *n = &extra[i];
+    if (n->num == 0u) {
+        snprintf(lunghi[i], sizeof lunghi[i], "Nodo di prova numero %03d, lungo", i);
+        snprintf(corti[i], sizeof corti[i], "N%03d", i);
+        n->num = 0x60000000u + (uint32_t)i;
+        n->lungo = lunghi[i]; n->corto = corti[i];
+        n->snr = (float)(i % 20) - 8.0f; n->hops = i % 4; n->batt = 20 + i % 80;
+        n->dn = (i * 397) % 9000 - 4500; n->de = (i * 613) % 9000 - 4500;
+        n->heard = 60 * (i % 90);
+    }
+    return n;
+}
 
 static const char *const FRASI[] = {
     "ciao a tutti", "qualcuno sente il ponte?", "Sono al rifugio, tutto ok.",
@@ -148,6 +182,18 @@ static void avanza(void)
         stato = ORION_MESH_READY;
         prossimo_ms = ora + 4000u;
         printf("mesh: ready, %d nodes (simulated)\n", N_NODI);
+        /* a big network comes with a full history of long messages on the
+           primary channel, like a node that has been listening for hours */
+        if (N_NODI > N_FISSI && storia_n == 0) {
+            char t[234];
+            for (int k = 0; k < STORIA; k++) {
+                snprintf(t, sizeof t, "Messaggio %02d di prova: una frase lunga come quelle che arrivano davvero "
+                         "da una rete affollata, con un po' di testo per riempire i duecento caratteri.", k);
+                ricorda(nodo_i(1 + k % (N_NODI - 1))->num, ORION_MESH_BROADCAST, 0x20000000u + (uint32_t)k, 0,
+                        false, t, 1.5f);
+            }
+            cambio++;
+        }
     }
     if (stato != ORION_MESH_READY) return;
 
@@ -165,7 +211,7 @@ static void avanza(void)
         }
 
     if ((int32_t)(ora - prossimo_ms) >= 0) {
-        const nodo_t *n = &NODI[1 + rand() % (N_NODI - 2)];
+        const nodo_t *n = nodo_i(1 + rand() % (N_NODI - 2));
         const int     r = rand() % 4;
         testo(n->num, (r == 0) ? IO : ORION_MESH_BROADCAST, (r == 1) ? 1 : 0, FRASI[rand() % N_FRASI]);
         prossimo_ms = ora + 8000u + (uint32_t)(rand() % 8000);
@@ -222,7 +268,7 @@ static int  m_node_count(void) { avanza(); return (stato == ORION_MESH_READY) ? 
 static bool m_node(int i, orion_mesh_node_t *o)
 {
     if ((stato != ORION_MESH_READY) || (i < 0) || (i >= N_NODI)) return false;
-    copia(&NODI[i], o);
+    copia(nodo_i(i), o);
     return true;
 }
 

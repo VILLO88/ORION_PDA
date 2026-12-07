@@ -186,6 +186,12 @@ static int mu_spectrum(float *db, int n)
 
 static const char *mu_error(void) { return errore; }
 
+static orion_result_t mu_seek(int ms)
+{
+    if (stato == ORION_MUSIC_STOPPED) return ORION_ERR_NOT_FOUND;
+    return orion_music_hw_seek_ms(ms) ? ORION_OK : ORION_ERR_NOT_FOUND;
+}
+
 const orion_music_t ORION_MUSIC = {
     .clear = mu_clear, .add = mu_add, .count = mu_count, .path = mu_path,
     .play = mu_play, .pause = mu_pause, .resume = mu_resume, .toggle = mu_toggle,
@@ -193,4 +199,5 @@ const orion_music_t ORION_MUSIC = {
     .index = mu_index, .state = mu_state,
     .position_ms = mu_pos, .duration_ms = mu_len,
     .levels = mu_levels, .spectrum = mu_spectrum, .error = mu_error,
+    .seek_ms = mu_seek,
 };

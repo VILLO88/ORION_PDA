@@ -20,7 +20,7 @@
 #include <stdbool.h>
 #include <stddef.h>
 
-#define ORION_API_VERSION   0x000800u    /* 0.8.0 mesh history and node settings; 0.7.0 gps, video; 0.6.0 music queue, recorder info; 0.5.0 sleep_after, status bar, bitmap; 0.4.0 alarms, looper; 0.3.0 mesh; 0.2.0 gpio, i2c and ble */
+#define ORION_API_VERSION   0x000A00u    /* 0.10.0 mesh.messages(..., last); 0.9.0 FLAC, music seek; 0.8.0 mesh history and node settings; 0.7.0 gps, video; 0.6.0 music queue, recorder info; 0.5.0 sleep_after, status bar, bitmap; 0.4.0 alarms, looper; 0.3.0 mesh; 0.2.0 gpio, i2c and ble */
 
 #define ORION_SCREEN_W     536
 #define ORION_SCREEN_H     336
@@ -917,6 +917,9 @@ typedef struct {
     bool           (*levels)(int *l, int *r);   /* 0..1000; false = silent */
     int            (*spectrum)(float *db, int n); /* bands written, 0 = silent */
     const char    *(*error)(void);              /* why the last play failed */
+    /* 0.9.0: jumps inside the current track. ORION_ERR_NOT_FOUND when the
+       format cannot (only FLAC can: MP3 and WAV not yet) or nothing plays. */
+    orion_result_t (*seek_ms)(int ms);
 } orion_music_t;
 
 /* ==========================================================================

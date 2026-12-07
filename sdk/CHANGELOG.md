@@ -4,6 +4,35 @@ Le correzioni che prima stavano in mezzo alle pagine ("fino al 16 settembre non
 era vero…") sono qui. Le pagine descrivono come funziona adesso; per sapere se un
 comportamento dipende dalla versione del firmware, guarda questo elenco.
 
+## 6 dicembre 2026 · meno memoria per una mesh affollata (API 0.10.0)
+
+Su una rete con molti nodi e la storia piena, l'app Mesh poteva finire la
+memoria, soprattutto aprendo Map & GPS dalla chat. Due aggiunte permettono a
+un'app di chiedere solo quello che mostra:
+
+- **API 0.10.0.** `orion.mesh.messages(from, to, channel, last)` rende solo gli
+  ultimi `last` messaggi di una conversazione. L'app Mesh chiede una finestra
+  e la allarga quando si scorre in su.
+- `orion.mesh.nodes(true, true)` rende nodi leggeri per una mappa: solo `num`,
+  `short_name`, `heard` e la posizione, circa un terzo della memoria.
+
+Un firmware più vecchio ignora gli argomenti in più e manda tutto: un'app che
+li usa funziona lo stesso, con la memoria di prima.
+
+## 6 dicembre 2026 · FLAC (API 0.9.0, firmware V3 0.31)
+
+Il firmware suona i FLAC da solo, quindi la Companion non li trasforma più in
+MP3. Mono o stereo, fino a 24 bit e 192 kHz: un file ad alta risoluzione lo
+porta il firmware a 48 o 44,1 kHz con un filtro vero, e i 24 bit diventano 16
+col dither. I file con più di due canali, più di 24 bit o blocchi più lunghi
+di 4608 campioni vengono rifiutati, dicendo perché.
+
+- `orion.music` e `orion.audio.play_file` accettano i `.flac`, e la durata di
+  un FLAC è esatta.
+- **API 0.9.0.** `orion.music.seek(ms)` salta dentro il brano in corso. Per ora
+  funziona solo coi FLAC: MP3 e WAV rispondono `false`. L'app Musica lo usa con
+  le frecce, come il lettore video.
+
 ## 6 dicembre 2026 · le app di sistema sono app Lua (API dalla 0.5.0 alla 0.8.0, firmware V3 0.30)
 
 Dal firmware V3 0.30 Musica, Registratore, Ebook, Calendario, Video, Mesh e GPS
