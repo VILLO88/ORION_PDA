@@ -1,0 +1,16 @@
+{
+  "slug": "metronome",
+  "title": "Metronome",
+  "summary": "Pyramid metronome",
+  "description": "Keys: UP/DOWN change the tempo by 1, RIGHT/LEFT by 10, ENTER starts and\nstops, ESC quits. The clicks are data/accent.wav and data/beat.wav, loud\nand 40 ms long so the small speaker carries them: the library's select.wav\n(25 ms at -16 dBFS, the weak beats at -23) was almost silent there. Without\nthem it falls back to select.wav, and without that it runs silently.\n\nThe screen is split in three vertical panels: tempo on the left, the\npendulum in the middle, the beats on the right. Vertical, because the panel\nupdates vertical strips and their cost depends only on the width. The\npendulum moves 60 times a second inside the middle strip; the side panels\nare sent only when they change.",
+  "category": "music",
+  "system": false,
+  "author": "VILLO88",
+  "license": "MIT",
+  "version": "1.0.0",
+  "sha256": "785bd6252cd1f52cf636e9e6c165df32c6a7f56023db79346008f50eea9e3af9",
+  "minApi": null,
+  "changelog": "",
+  "approvedAt": "2026-12-09T20:51:19.195Z",
+  "store": "https://orion-store.villanimatteo88.workers.dev/v1/apps/metronome"
+}

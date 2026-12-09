@@ -33,12 +33,12 @@
     {
       "slug": "gps",
       "title": "GPS",
-      "summary": "Fix, satellites, signal and position from the built-in GPS",
+      "summary": "Fix, satellites and position, from the GPS or the radio node",
       "category": "radio",
       "system": true,
       "author": "VILLO88",
       "license": "MIT",
-      "version": "1.0.0"
+      "version": "1.1.0"
     },
     {
       "slug": "mesh",
@@ -49,6 +49,16 @@
       "author": "VILLO88",
       "license": "MIT",
       "version": "1.1.0"
+    },
+    {
+      "slug": "metronome",
+      "title": "Metronome",
+      "summary": "Pyramid metronome",
+      "category": "music",
+      "system": false,
+      "author": "VILLO88",
+      "license": "MIT",
+      "version": "1.0.0"
     },
     {
       "slug": "music",

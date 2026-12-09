@@ -1,16 +1,16 @@
 {
   "slug": "gps",
   "title": "GPS",
-  "summary": "Fix, satellites, signal and position from the built-in GPS",
-  "description": "The GPS page for ORION boards without the LoRa radio (the BASE version). It shows the fix, the satellites in use and in view with a bar for each one, the signal, the position, altitude and UTC time. If the fix is lost it keeps the last position and tells you how long ago.\n\nIt can also tell the three usual problems apart: no data at all (a wire), data it can't read (soldering or speed), and good data without a fix (sky or antenna). The GPS is on only while the app is open, and turns off when you leave.",
+  "summary": "Fix, satellites and position, from the GPS or the radio node",
+  "description": "The same GPS chip sits on every display board, but who reads it depends on\nthe board variant, set once when the board is prepared (`hw rak` / `hw gps`\non the console, or MESH / BASE on the first-boot screen). Nothing is\ndetected at run time: the app asks the firmware which of the two it is and\nsays so in the title.\n\n  BASE (no radio module): ORION reads the GPS itself, orion.gps.\n  MESH (RAK4630 radio):   the GPS is wired to the node, and ORION only\n                          gets what the node reports, orion.mesh.position().\n                          The radio must be on; this app can switch it on.\n  neither:                the variant was never set, and the app says how.\n\nDIRECT GPS: ON ONLY WHILE THIS APP IS OPEN. It costs about 30 mA and keeps\nthe device awake, and nothing else uses it. The price is a cold start at\nevery opening (its backup supply is on the same rail): the first fix\nneeds open sky and a minute or more. It stays on with the panel off, or a\nslow first fix would never arrive; leaving the app switches it off.\n\nThree faults look alike from outside, \"no position\", and are told apart\nhere: no bytes at all (a wire), bytes that are not NMEA (a bad joint, or\nthe wrong speed), good sentences and no fix (the sky, or the antenna).\n\nNODE GPS: the node keeps its GPS on by itself and remembers the last fix\nacross reboots, so a position can be hours old: fix_age is always shown.\nA radio switched on here is switched off on leaving (the node saves first,\n~10 s) unless the user chooses to leave it on.\n\nNeeds API 0.7.0 (orion.gps); the node part needs orion.mesh (0.3.0).",
   "category": "radio",
   "system": true,
   "author": "VILLO88",
   "license": "MIT",
-  "version": "1.0.0",
-  "sha256": "21e3b688dcb3fb23c867b7f6da6cc360c6cf90a4849a1ec7115e593e4c051f97",
-  "minApi": "0.7.0",
-  "changelog": "First version as an app on the card (until firmware V3 0.29 it was built into the firmware).",
-  "approvedAt": "2026-12-05T22:46:52.003Z",
+  "version": "1.1.0",
+  "sha256": "9208fa61d1625aea489c830909b4a1b6c0d40812820aae648698b81eaa6bab30",
+  "minApi": null,
+  "changelog": "",
+  "approvedAt": "2026-12-09T20:51:17.764Z",
   "store": "https://orion-store.villanimatteo88.workers.dev/v1/apps/gps"
 }
