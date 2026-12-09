@@ -8,7 +8,7 @@ Every released version is also attached to the
 by hand, put ORION in DFU mode (`dfu` on the USB console) and run:
 
 ```
-STM32_Programmer_CLI -c port=usb1 -w "V3 0.33.bin" 0x08000000 -v -g 0x08000000
+STM32_Programmer_CLI -c port=usb1 -w V3.0.33.bin 0x08000000 -v -g 0x08000000
 ```
 
 The firmware is for the ORIONV3_MESH boards. Its source code is not public.
