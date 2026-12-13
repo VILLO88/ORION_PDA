@@ -1,6 +1,34 @@
 # Changelog
 
 
+## [Non rilasciata]
+
+## [0.16.0] — 13 dicembre 2026: la musica si vede arrivare
+
+**Si vede ogni brano.** Mandando un album a ORION, il pannello in cima
+elenca tutti i brani con quello che sta succedendo a ciascuno (conversione,
+trasferimento con i MB gia' scritti, fatto) e la sua percentuale. Prima
+c'era solo "conversione in corso" con un numero fermo finche' il brano non
+era finito, perche' la Companion contava cio' che leggeva dal Mac e non
+cio' che arrivava davvero sulla card.
+
+**Il genere giusto, e una cartella per artista.** Il genere viene prima
+dalla cartella dell'artista gia' presente su ORION, poi dai tag dei file,
+poi dall'artista su iTunes (un album dei Dire Straits finiva in Pop perche'
+vinceva una riedizione). E un artista ha una cartella sola: i suoi album
+nuovi vanno accanto a quelli che ci sono, anche se la ricerca dice un altro
+genere.
+
+### Nuovo
+- Musica: durante l'invio il pannello in cima mostra ogni brano dell'album con la sua fase (lettura, misura del volume, conversione, trasferimento con i MB scritti, fatto) e la sua percentuale; la misura del volume dell'album ha una riga sua.
+- Musica: il brano successivo si converte mentre il precedente si copia sul device.
+- Musica: un artista ha una cartella sola. Se c'e' gia' sul device sotto un genere, i nuovi album vanno li' anche se la ricerca dice un altro genere; il confronto ignora maiuscole, accenti, "The" e "&/and". Rimandando lo stesso album i brani si sostituiscono invece di creare copie "(1)".
+
+### Corretto
+- Caricando un FLAC sul device la barra restava a 0% per minuti: il file passa ora da una cartella temporanea e la copia sul device si conta a byte (un 24/96 da 60 MB alla USB di ORION sono un paio di minuti).
+- Musica: la percentuale arrivava presto in fondo e poi restava ferma finche' il brano non era sul device, perche' contava i byte letti dal Mac e non quelli scritti sulla card. Ora tutti i formati si convertono in una cartella temporanea e il trasferimento si conta su cio' che e' davvero scritto.
+- Musica: genere sbagliato (un album dei Dire Straits finiva in Pop). Il genere ora viene, in quest'ordine, dalla cartella dell'artista gia' sul device, dal tag dei file, dall'artista su iTunes e solo alla fine dagli album trovati; i generi si riconducono a un elenco corto (Hard Rock e Alternative sono Rock, Dance e' Electronic...). Come copertina viene proposto prima l'album originale, non le riedizioni.
+
 ## [0.15.0] — 6 dicembre 2026: FLAC sul device e codice delle app pubblico
 
 **Il codice delle app e' pubblico.** Ogni app approvata nello store finisce

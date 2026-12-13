@@ -112,8 +112,12 @@ interface LongName {
 interface QueuedJob {
   sourcePath: string;
   displayName: string;
-  status: "queued" | "probing" | "converting" | "done" | "error";
+  status: "queued" | "probing" | "measuring" | "converting" | "copying" | "done" | "error";
+  /** Percentuale della fase in corso (misura, conversione o trasferimento). */
   percent: number;
+  /** Durante il trasferimento: byte scritti sul device e totali. */
+  bytesDone?: number;
+  bytesTotal?: number;
   error?: string;
 }
 
@@ -121,11 +125,43 @@ const StatusIcon: FC<{ s: QueuedJob["status"] }> = ({ s }) => {
   switch (s) {
     case "queued":     return <span className="h-4 w-4 rounded-full border border-zinc-300 dark:border-zinc-600" />;
     case "probing":    return <Loader2 className="h-4 w-4 animate-spin text-zinc-400" />;
+    case "measuring":  return <Loader2 className="h-4 w-4 animate-spin text-zinc-400" />;
     case "converting": return <Loader2 className="h-4 w-4 animate-spin text-accent" />;
+    case "copying":    return <Loader2 className="h-4 w-4 animate-spin text-sky-500" />;
     case "done":       return <CheckCircle2 className="h-4 w-4 text-emerald-500" />;
     case "error":      return <XCircle className="h-4 w-4 text-red-500" />;
   }
 };
+
+/** Quanto di un brano e' fatto, 0..1, su tutte le sue fasi: la misura del
+ *  volume e la conversione girano sul PC e sono rapide, il trasferimento
+ *  sulla USB del device e' la parte lunga e pesa di piu'. */
+function jobFrac(j: QueuedJob): number {
+  const p = Math.min(100, Math.max(0, j.percent)) / 100;
+  switch (j.status) {
+    case "measuring":  return 0.05 * p;
+    case "converting": return 0.05 + 0.25 * p;
+    case "copying":    return 0.3 + 0.7 * p;
+    case "done":       return 1;
+    default:           return 0;
+  }
+}
+
+function faseTesto(j: QueuedJob): string {
+  switch (j.status) {
+    case "queued":     return "In coda";
+    case "probing":    return "Lettura del file";
+    case "measuring":  return "Misura del volume";
+    case "converting": return "Conversione";
+    case "copying":    return "Trasferimento";
+    case "done":       return "Fatto";
+    case "error":      return "Errore";
+  }
+}
+
+function mb(n: number): string {
+  return (n / (1024 * 1024)).toFixed(1);
+}
 
 /** Tile selezionabile del picker copertina (immagine o icona + etichetta). */
 const CoverTile: FC<{
@@ -187,6 +223,8 @@ const MusicPage = () => {
   );
   const [jobs, setJobs] = useState<QueuedJob[]>([]);
   const [running, setRunning] = useState(false);
+  /** Percentuale della misura del volume dell'album, null se non e' in corso. */
+  const [albumMeasure, setAlbumMeasure] = useState<number | null>(null);
   const [dragOver, setDragOver] = useState(false);
   const [scanning, setScanning] = useState(false);
   const [target, setTarget] = useState<"device" | "local">(
@@ -300,6 +338,7 @@ const MusicPage = () => {
       .suggest({
         sourcePaths: jobsRef.current.map((j) => j.sourcePath),
         albumHint: folderRef.current.trim(),
+        musicRoot: target === "device" && device ? `${device.mountPath}/music` : undefined,
       })
       .then((res) => {
         if (cancelled) return;
@@ -315,10 +354,14 @@ const MusicPage = () => {
         );
         // Suggerimento genere/artista/album dal miglior risultato online.
         const best = res.results[0];
+        /* Il genere lo decide il main (cartella dell'artista gia' sul device,
+           tag, artista su iTunes), non il primo album trovato: per i Dire
+           Straits quello era una riedizione classificata Pop. E l'artista
+           che c'e' gia' sul device tiene il nome della sua cartella. */
         const suggestion = {
-          artist: best?.artist || res.artist || "",
-          genre: best?.genre || "",
-          album: best?.title || res.album || "",
+          artist: res.existingArtist || res.artist || best?.artist || "",
+          genre: res.genre || "",
+          album: res.album || best?.title || "",
         };
         suggestionRef.current = suggestion;
         if (autoRef.current) applyAutoFill(suggestion);
@@ -364,15 +407,31 @@ const MusicPage = () => {
   // Subscribe a mp3:progress
   useEffect(() => {
     const unsub = api.mp3.onProgress((ev: Mp3ProgressEvent) => {
+      if (ev.jobIndex < 0) {
+        /* la misura del volume dell'album intero, prima dei brani */
+        if (ev.phase === "measure") setAlbumMeasure(ev.percent ?? 0);
+        return;
+      }
+      if (ev.phase !== "measure") setAlbumMeasure(null);
       setJobs((prev) =>
         prev.map((j, i) => {
           if (i !== ev.jobIndex) return j;
-          if (ev.phase === "probe") return { ...j, status: "probing" };
+          if (ev.phase === "probe") return { ...j, status: "probing", percent: 0 };
+          if (ev.phase === "measure")
+            return { ...j, status: "measuring", percent: ev.percent ?? 0 };
           if (ev.phase === "convert")
             return {
               ...j,
               status: "converting",
               percent: ev.percent ?? j.percent,
+            };
+          if (ev.phase === "copy")
+            return {
+              ...j,
+              status: "copying",
+              percent: ev.percent ?? j.percent,
+              bytesDone: ev.bytesDone,
+              bytesTotal: ev.bytesTotal,
             };
           if (ev.phase === "done")
             return { ...j, status: "done", percent: 100 };
@@ -652,12 +711,10 @@ const MusicPage = () => {
     let curFrac = 0;
     let curName = "";
     for (const j of jobs) {
-      if (j.status === "converting") {
-        curFrac += j.percent / 100;
-        if (!curName) curName = j.displayName;
-      } else if (j.status === "probing" && !curName) {
-        curName = j.displayName;
-      }
+      if (j.status === "done" || j.status === "error" || j.status === "queued") continue;
+      curFrac += jobFrac(j);
+      /* il nome mostrato e' quello che si sta copiando, se c'e' */
+      if (!curName || j.status === "copying") curName = j.displayName;
     }
     const doneW = (doneCount / total) * 100;
     const errW = (errCount / total) * 100;
@@ -980,6 +1037,64 @@ const MusicPage = () => {
               </span>
             )}
           </div>
+
+          {/* Ogni brano con la sua fase e la sua percentuale */}
+          {albumMeasure !== null && running && (
+            <div className="flex items-center gap-3 rounded-md bg-zinc-50 px-3 py-2 text-xs dark:bg-zinc-800/60">
+              <Loader2 className="h-4 w-4 shrink-0 animate-spin text-zinc-400" />
+              <span className="flex-1 text-zinc-700 dark:text-zinc-200">
+                Misura del volume dell&apos;album
+              </span>
+              <span className="w-12 text-right font-semibold tabular-nums text-zinc-700 dark:text-zinc-200">
+                {Math.round(albumMeasure)}%
+              </span>
+            </div>
+          )}
+          <ul className="max-h-80 divide-y divide-zinc-100 overflow-y-auto rounded-md border border-zinc-100 dark:divide-zinc-800 dark:border-zinc-800">
+            {jobs.map((j, i) => {
+              const attivo = j.status !== "queued" && j.status !== "done" && j.status !== "error";
+              return (
+                <li key={`p-${j.sourcePath}-${i}`} className="flex items-center gap-3 px-3 py-2">
+                  <StatusIcon s={j.status} />
+                  <div className="min-w-0 flex-1">
+                    <p className={`truncate text-sm ${
+                      attivo ? "font-medium text-zinc-900 dark:text-zinc-50" : "text-zinc-700 dark:text-zinc-300"
+                    }`}>
+                      {j.displayName}
+                    </p>
+                    <p className={`truncate text-[11px] ${
+                      j.status === "error" ? "text-red-600 dark:text-red-400" : "text-zinc-500"
+                    }`}>
+                      {faseTesto(j)}
+                      {j.status === "copying" && j.bytesTotal
+                        ? ` · ${mb(j.bytesDone ?? 0)} / ${mb(j.bytesTotal)} MB`
+                        : ""}
+                      {j.status === "error" && j.error ? ` · ${j.error.split("\n").pop()}` : ""}
+                    </p>
+                  </div>
+                  <div className="w-28">
+                    {(attivo || j.status === "done") && (
+                      <div className="h-1.5 w-full overflow-hidden rounded-full bg-zinc-100 dark:bg-zinc-800">
+                        <div
+                          className={`h-full transition-all ${
+                            j.status === "done"
+                              ? "bg-emerald-500"
+                              : j.status === "copying"
+                                ? "bg-sky-500"
+                                : "bg-accent"
+                          }`}
+                          style={{ width: `${j.status === "done" ? 100 : Math.round(j.percent)}%` }}
+                        />
+                      </div>
+                    )}
+                  </div>
+                  <span className="w-10 text-right text-xs font-semibold tabular-nums text-zinc-700 dark:text-zinc-200">
+                    {attivo ? `${Math.round(j.percent)}%` : j.status === "done" ? "100%" : ""}
+                  </span>
+                </li>
+              );
+            })}
+          </ul>
         </div>
       )}
 
@@ -1104,8 +1219,9 @@ const MusicPage = () => {
         </div>
       )}
 
-      {/* Job list */}
-      {jobs.length > 0 && (
+      {/* Job list: prima di partire. Durante e dopo la conversione la lista
+          sta nel pannello in cima, con fase e percentuale di ogni brano. */}
+      {jobs.length > 0 && !(running || stats.done > 0 || stats.err > 0) && (
         <div className="ui-card flex flex-col overflow-hidden">
           <div className="flex items-center justify-between border-b border-zinc-100 px-4 py-2 dark:border-zinc-800">
             <p className="text-xs font-medium text-zinc-500 dark:text-zinc-400">

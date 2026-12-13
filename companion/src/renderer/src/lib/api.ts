@@ -113,7 +113,7 @@ const stubOrion: OrionAPI = {
   },
   cover: {
     suggest: () =>
-      Promise.resolve({ artist: "", album: "", term: "", results: [] }),
+      Promise.resolve({ artist: "", album: "", term: "", results: [], genre: "", genreSource: "" as const }),
     search: () => Promise.resolve({ results: [] }),
   },
   ebook: {

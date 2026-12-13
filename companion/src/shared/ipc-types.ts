@@ -714,10 +714,16 @@ export interface Mp3ProgressEvent {
   jobIndex: number;
   /** Path sorgente del job corrente. */
   sourcePath: string;
-  /** Fase: probe (ffprobe), convert (ffmpeg), upload (copy ondevice), done. */
-  phase: "probe" | "convert" | "done" | "error";
-  /** Percentuale 0..100 della fase convert (durante "convert"). */
+  /** Fase: probe (ffprobe), measure (misura del volume), convert (ffmpeg
+   *  su una cartella temporanea del PC), copy (scrittura sul device), done.
+   *  Con jobIndex -1 e phase "measure": la misura del volume dell'album
+   *  intero, prima dei brani. */
+  phase: "probe" | "measure" | "convert" | "copy" | "done" | "error";
+  /** Percentuale 0..100 della fase in corso. */
   percent?: number;
+  /** Durante "copy": byte gia' scritti sul device e totali. */
+  bytesDone?: number;
+  bytesTotal?: number;
   /** Messaggio di errore in fase "error". */
   error?: string;
 }
@@ -751,6 +757,10 @@ export interface CoverSuggestRequest {
   sourcePaths: string[];
   /** Override opzionale del nome album (es. la sottocartella scelta). */
   albumHint?: string;
+  /** Cartella della musica di destinazione (es. "<mount>/music"): se
+   *  l'artista c'e' gia' li' sotto un genere, si propone quel genere e quel
+   *  nome, cosi' lo stesso artista non finisce in due cartelle. */
+  musicRoot?: string;
 }
 
 export interface CoverSuggestResponse {
@@ -764,6 +774,14 @@ export interface CoverSuggestResponse {
   /** Data URL (PNG) della cover embedded del primo brano che ne ha una, per
    *  mostrarla come opzione selezionabile. Assente se nessun brano ha art. */
   embeddedThumb?: string;
+  /** Genere scelto, gia' ricondotto a un nome canonico ("Rock", "Pop"...).
+   *  "" se non si sa. */
+  genre: string;
+  /** Da dove viene il genere: la cartella dell'artista gia' sul device, il
+   *  tag dei file, l'artista su iTunes, gli album su iTunes. */
+  genreSource: "device" | "tag" | "itunes-artist" | "itunes-album" | "";
+  /** Artista col nome della cartella gia' presente sul device, se c'e'. */
+  existingArtist?: string;
 }
 
 /** Ricerca manuale con termine libero. */

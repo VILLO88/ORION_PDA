@@ -14,7 +14,7 @@
  */
 
 import { spawn } from "node:child_process";
-import { writeFile } from "node:fs/promises";
+import { readdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import Jimp from "jimp";
 import { getFfmpegPathSync, getFfprobePathSync } from "../ffmpeg/paths";
@@ -145,6 +145,7 @@ export async function writeAlbumCover(
 interface TrackTags {
   artist: string;
   album: string;
+  genre: string;
 }
 
 /** Legge artista/album dai tag del file via ffprobe. Campi mancanti = "". */
@@ -153,7 +154,7 @@ function probeTrackTags(sourcePath: string): Promise<TrackTags> {
     const args = [
       "-v", "error",
       "-print_format", "json",
-      "-show_entries", "format_tags=artist,album,album_artist,ALBUM,ARTIST",
+      "-show_entries", "format_tags=artist,album,album_artist,genre,ALBUM,ARTIST,GENRE",
       sourcePath,
     ];
     let out = "";
@@ -161,10 +162,10 @@ function probeTrackTags(sourcePath: string): Promise<TrackTags> {
     try {
       proc = spawn(getFfprobePathSync(), args);
     } catch {
-      return resolve({ artist: "", album: "" });
+      return resolve({ artist: "", album: "", genre: "" });
     }
     proc.stdout.on("data", (d: Buffer) => (out += d.toString()));
-    proc.on("error", () => resolve({ artist: "", album: "" }));
+    proc.on("error", () => resolve({ artist: "", album: "", genre: "" }));
     proc.on("close", () => {
       try {
         const j = JSON.parse(out) as {
@@ -176,9 +177,10 @@ function probeTrackTags(sourcePath: string): Promise<TrackTags> {
         for (const [k, v] of Object.entries(t)) lower[k.toLowerCase()] = v;
         const artist = (lower["album_artist"] || lower["artist"] || "").trim();
         const album = (lower["album"] || "").trim();
-        resolve({ artist, album });
+        const genre = (lower["genre"] || "").trim();
+        resolve({ artist, album, genre });
       } catch {
-        resolve({ artist: "", album: "" });
+        resolve({ artist: "", album: "", genre: "" });
       }
     });
   });
@@ -295,13 +297,152 @@ async function embeddedThumbDataUrl(
   return undefined;
 }
 
+// ---------------------------------------------------------------------------
+//  Genere e artista: una cartella per artista
+// ---------------------------------------------------------------------------
+
+/** Nome confrontabile: senza accenti, maiuscole, "The " in testa, "&"/"and",
+ *  punteggiatura e spazi. "The Beatles" = "beatles", "Simon & Garfunkel" =
+ *  "Simon and Garfunkel". */
+export function nomeConfronto(s: string): string {
+  return s
+    .normalize("NFD").replace(/\p{M}/gu, "")
+    .toLowerCase()
+    .replace(/&/g, " and ")
+    .replace(/^\s*the\s+/, "")
+    .replace(/[^\p{L}\p{N}]+/gu, "");
+}
+
+/** I generi di iTunes e dei tag sono decine, e ognuno sarebbe una cartella
+ *  in piu' sul device: si riconducono a un elenco corto. Un genere che non
+ *  e' qui resta com'e'. L'ordine conta: "Hard Rock" e' Rock, "Pop Rock" e'
+ *  Rock, "Synth-Pop" e' Pop, "Rap Metal" e' Metal. */
+const GENERI: Array<[RegExp, string]> = [
+  [/metal|grindcore|thrash|doom/i, "Metal"],
+  [/punk|emo\b|hardcore/i, "Punk"],
+  [/hip.?hop|rap\b|trap\b|drill/i, "Hip-Hop"],
+  [/r ?& ?b|rhythm and blues|soul|funk|motown/i, "R&B"],
+  [/rock|grunge|alternative|indie|new wave|psychedelic|garage|britpop|prog/i, "Rock"],
+  [/jazz|swing|bebop|bossa/i, "Jazz"],
+  [/blues/i, "Blues"],
+  [/classical|classica|opera|orchestral|baroque|chamber|symphon|piano solo/i, "Classical"],
+  [/electro|dance|house|techno|trance|edm|dubstep|drum ?(and|&|n) ?bass|ambient|idm|downtempo|chill/i, "Electronic"],
+  [/reggae|ska|dub\b|dancehall/i, "Reggae"],
+  [/country|americana|bluegrass/i, "Country"],
+  [/folk|singer.?songwriter|cantautor|acoustic/i, "Folk"],
+  [/soundtrack|score|colonna sonora|film|musical/i, "Soundtrack"],
+  [/latin|salsa|reggaeton|tango|flamenco|samba/i, "Latin"],
+  [/world|african|celtic/i, "World"],
+  [/pop|italiana|schlager|chanson|easy listening|vocal/i, "Pop"],
+];
+
+export function genereCanonico(g: string): string {
+  const t = g.trim();
+  if (!t) return "";
+  /* un tag ID3v1 numerico, "(17)" o "17": non si traduce */
+  if (/^\(?\d+\)?$/.test(t)) return "";
+  for (const [re, nome] of GENERI) if (re.test(t)) return nome;
+  return t.charAt(0).toUpperCase() + t.slice(1);
+}
+
+/** Cerca l'artista fra le cartelle <musicRoot>/<genere>/<artista>. Il primo
+ *  trovato vince: e' li' che l'utente lo ha gia'. */
+export async function artistaSulDevice(
+  musicRoot: string,
+  artist: string,
+): Promise<{ genre: string; artist: string } | null> {
+  const chiave = nomeConfronto(artist);
+  if (!chiave) return null;
+  let generi;
+  try {
+    generi = await readdir(musicRoot, { withFileTypes: true });
+  } catch {
+    return null;
+  }
+  for (const g of generi) {
+    if (!g.isDirectory() || g.name.startsWith(".")) continue;
+    let artisti;
+    try {
+      artisti = await readdir(join(musicRoot, g.name), { withFileTypes: true });
+    } catch {
+      continue;
+    }
+    const a = artisti.find((d) => d.isDirectory() && nomeConfronto(d.name) === chiave);
+    if (a) return { genre: g.name, artist: a.name };
+  }
+  return null;
+}
+
+/** Il genere dell'artista su iTunes (entity=musicArtist): uno solo, ed e'
+ *  stabile. Quello di un singolo album no: "Brothers in Arms (40th
+ *  Anniversary)" dei Dire Straits e' "Pop", l'originale e l'artista "Rock"
+ *  (13/12/2026). "" se l'artista non si trova col suo nome esatto. */
+async function genereArtistaItunes(artist: string): Promise<string> {
+  const chiave = nomeConfronto(artist);
+  if (!chiave) return "";
+  const url =
+    "https://itunes.apple.com/search?" +
+    new URLSearchParams({ term: artist, entity: "musicArtist", media: "music", limit: "5" }).toString();
+  try {
+    const res = await fetch(url);
+    if (!res.ok) return "";
+    const data = (await res.json()) as {
+      results?: Array<{ artistName?: string; primaryGenreName?: string }>;
+    };
+    const r = (data.results ?? []).find((x) => nomeConfronto(x.artistName ?? "") === chiave);
+    return r?.primaryGenreName ?? "";
+  } catch {
+    return "";
+  }
+}
+
+/** Il genere piu' frequente fra i tag dei brani (al piu' i primi otto). */
+async function genereDaiTag(sources: string[], primo: TrackTags): Promise<string> {
+  const conta = new Map<string, number>();
+  const aggiungi = (g: string) => {
+    const c = genereCanonico(g);
+    if (c) conta.set(c, (conta.get(c) ?? 0) + 1);
+  };
+  aggiungi(primo.genre);
+  for (const s of sources.slice(1, 8)) aggiungi((await probeTrackTags(s)).genre);
+  let best = "";
+  let n = 0;
+  for (const [g, k] of conta) if (k > n) { best = g; n = k; }
+  return best;
+}
+
+/** Prima gli album dell'artista giusto e col titolo giusto, poi il resto:
+ *  il primo risultato e' la copertina proposta e il genere di riserva. Una
+ *  riedizione ("Deluxe", "Anniversary", "Remastered") viene dopo l'originale. */
+function ordinaRisultati(results: CoverCandidate[], artist: string, album: string): CoverCandidate[] {
+  const a = nomeConfronto(artist);
+  const t = nomeConfronto(album);
+  const riedizione = /deluxe|anniversary|remaster|edition|expanded|live|single|version/i;
+  const punti = (r: CoverCandidate): number => {
+    let p = 0;
+    if (a && nomeConfronto(r.artist) === a) p += 4;
+    else if (a && nomeConfronto(r.artist).includes(a)) p += 2;
+    const rt = nomeConfronto(r.title);
+    if (t && rt === t) p += 3;
+    else if (t && rt.startsWith(t)) p += 1;
+    if (riedizione.test(r.title) && !riedizione.test(album)) p -= 1;
+    return p;
+  };
+  return results
+    .map((r, i) => ({ r, i, p: punti(r) }))
+    .sort((x, y) => y.p - x.p || x.i - y.i)
+    .map((x) => x.r);
+}
+
 /** Suggerisce copertine: legge i tag del primo brano, costruisce il termine di
- *  ricerca e interroga iTunes; include anche la thumbnail embedded se presente. */
+ *  ricerca e interroga iTunes; include anche la thumbnail embedded se presente.
+ *  Decide anche il genere, in quest'ordine: la cartella dell'artista gia' sul
+ *  device, il tag dei file, l'artista su iTunes, gli album dell'artista. */
 export async function suggestCovers(
   req: CoverSuggestRequest,
 ): Promise<CoverSuggestResponse> {
   const sources = req.sourcePaths.filter(Boolean);
-  let tags: TrackTags = { artist: "", album: "" };
+  let tags: TrackTags = { artist: "", album: "", genre: "" };
   for (const s of sources) {
     tags = await probeTrackTags(s);
     if (tags.artist || tags.album) break;
@@ -310,10 +451,49 @@ export async function suggestCovers(
   const artist = tags.artist.trim();
   const term = [artist, album].filter(Boolean).join(" ").trim();
 
-  const [results, embeddedThumb] = await Promise.all([
+  const [grezzi, embeddedThumb, sulDevice, genereTag, genereArtista] = await Promise.all([
     term ? searchItunesCovers(term) : Promise.resolve([]),
     embeddedThumbDataUrl(sources),
+    req.musicRoot && artist ? artistaSulDevice(req.musicRoot, artist) : Promise.resolve(null),
+    genereDaiTag(sources, tags),
+    artist ? genereArtistaItunes(artist) : Promise.resolve(""),
   ]);
+  const results = ordinaRisultati(grezzi, artist, album);
 
-  return { artist, album, term, results, embeddedThumb };
+  let genre = "";
+  let genreSource: CoverSuggestResponse["genreSource"] = "";
+  if (sulDevice) {
+    genre = sulDevice.genre;
+    genreSource = "device";
+  } else if (genereTag) {
+    genre = genereTag;
+    genreSource = "tag";
+  } else if (genereArtista) {
+    genre = genereCanonico(genereArtista);
+    genreSource = "itunes-artist";
+  } else {
+    /* il piu' frequente fra gli album dello stesso artista */
+    const a = nomeConfronto(artist);
+    const conta = new Map<string, number>();
+    for (const r of results) {
+      if (a && nomeConfronto(r.artist) !== a) continue;
+      const c = genereCanonico(r.genre);
+      if (c) conta.set(c, (conta.get(c) ?? 0) + 1);
+    }
+    let n = 0;
+    for (const [g, k] of conta) if (k > n) { genre = g; n = k; }
+    if (!genre && results[0]) genre = genereCanonico(results[0].genre);
+    if (genre) genreSource = "itunes-album";
+  }
+
+  return {
+    artist,
+    album,
+    term,
+    results,
+    embeddedThumb,
+    genre,
+    genreSource,
+    existingArtist: sulDevice?.artist,
+  };
 }

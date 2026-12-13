@@ -51,9 +51,10 @@
 
 import { spawn } from "node:child_process";
 import { getFfmpegPathSync, getFfprobePathSync } from "../ffmpeg/paths";
-import { writeAlbumCover, writeCoverFromUrl } from "./cover";
-import { mkdir, open, readdir, readFile, stat } from "node:fs/promises";
+import { artistaSulDevice, nomeConfronto, writeAlbumCover, writeCoverFromUrl } from "./cover";
+import { mkdir, mkdtemp, open, readdir, readFile, rm, stat } from "node:fs/promises";
 import { existsSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { basename, extname, join, parse as parsePath } from "node:path";
 import type {
   FfmpegProbe,
@@ -368,8 +369,12 @@ interface TrackMeta {
  *  stesso volume i passaggi pieni facevano saturare l'ampli delle cuffie
  *  (provato al banco il 6/12/2026). Il firmware legge il tag e abbassa il
  *  brano al livello degli MP3; l'audio del file non si tocca. */
-function misuraLufs(path: string): Promise<number | null> {
-  return lufsDaFfmpeg(["-i", path, "-af", "ebur128"]);
+function misuraLufs(
+  path: string,
+  durataSec: number | null = null,
+  onPercent: (pct: number) => void = () => undefined,
+): Promise<number | null> {
+  return lufsDaFfmpeg(["-i", path, "-af", "ebur128"], durataSec, onPercent);
 }
 
 /** Loudness dell'album intero: i brani in fila, come un brano solo. E' la
@@ -377,20 +382,38 @@ function misuraLufs(path: string): Promise<number | null> {
  *  gating). Ogni ingresso passa a 48 kHz stereo, perche' concat vuole lo
  *  stesso formato e un album puo' mescolare frequenze. Il firmware usa il
  *  guadagno dell'album quando c'e': i brani piano restano piano. */
-function misuraLufsAlbum(paths: string[]): Promise<number | null> {
+function misuraLufsAlbum(
+  paths: string[],
+  durataSec: number | null = null,
+  onPercent: (pct: number) => void = () => undefined,
+): Promise<number | null> {
   const ingressi = paths.flatMap((p) => ["-i", p]);
   const prep = paths.map((_, i) =>
     `[${i}:a:0]aresample=48000,aformat=sample_fmts=fltp:channel_layouts=stereo[a${i}]`).join(";");
   const fila = paths.map((_, i) => `[a${i}]`).join("");
   return lufsDaFfmpeg([...ingressi, "-filter_complex",
-    `${prep};${fila}concat=n=${paths.length}:v=0:a=1,ebur128`]);
+    `${prep};${fila}concat=n=${paths.length}:v=0:a=1,ebur128`], durataSec, onPercent);
 }
 
-function lufsDaFfmpeg(args: string[]): Promise<number | null> {
+/** Con la durata, l'avanzamento dal `time=` delle statistiche di ffmpeg: la
+ *  misura di un album di FLAC dura decine di secondi, e senza la barra
+ *  restava ferma a 0 (13/12/2026). */
+function lufsDaFfmpeg(
+  args: string[],
+  durataSec: number | null = null,
+  onPercent: (pct: number) => void = () => undefined,
+): Promise<number | null> {
   return new Promise((resolve) => {
     let err = "";
-    const p = spawn(getFfmpegPathSync(), ["-hide_banner", "-nostats", ...args, "-f", "null", "-"]);
-    p.stderr.on("data", (d: Buffer) => { err = (err + d.toString()).slice(-4000); });
+    let coda = "";
+    const p = spawn(getFfmpegPathSync(), ["-hide_banner", "-stats", ...args, "-f", "null", "-"]);
+    p.stderr.on("data", (d: Buffer) => {
+      const t = d.toString();
+      err = (err + t).slice(-4000);
+      coda = (coda + t).slice(-512);
+      const sec = parseTimeFromStderr(coda);
+      if (sec !== null && durataSec && durataSec > 0) onPercent(Math.min(100, (sec / durataSec) * 100));
+    });
     p.on("error", () => resolve(null));
     p.on("close", () => {
       const i = err.lastIndexOf("Summary:");
@@ -496,6 +519,50 @@ function convertOne(
 //  Batch convert + upload
 // ---------------------------------------------------------------------------
 
+/** Copia un file sul device mostrando quanto ne e' davvero arrivato.
+ *
+ *  ⚠️ Si conta cio' che e' scritto sulla card, non cio' che e' letto dal Mac.
+ *  Fino al 13/12/2026 si contavano i byte letti: il sistema li accetta nella
+ *  sua cache a velocita' di RAM, la barra arrivava presto in fondo e poi
+ *  restava ferma finche' la USB di ORION (~0,5-1 MB/s) non aveva finito.
+ *  Ora un `datasync` ogni 2 MB: la percentuale e' quella vera, a costo di
+ *  qualche attesa in piu'. */
+const COPIA_BLOCCO = 512 * 1024;
+const COPIA_SYNC = 2 * 1024 * 1024;
+
+async function copiaSulDevice(
+  src: string,
+  dst: string,
+  onBytes: (fatti: number, totali: number) => void,
+): Promise<void> {
+  const tot = (await stat(src)).size;
+  const fin = await open(src, "r");
+  const fout = await open(dst, "w");
+  try {
+    const buf = Buffer.alloc(COPIA_BLOCCO);
+    let fatti = 0;
+    let daSync = 0;
+    onBytes(0, tot);
+    for (;;) {
+      const { bytesRead } = await fin.read(buf, 0, buf.length, null);
+      if (bytesRead === 0) break;
+      await fout.write(buf, 0, bytesRead);
+      fatti += bytesRead;
+      daSync += bytesRead;
+      if (daSync >= COPIA_SYNC) {
+        await fout.datasync();
+        daSync = 0;
+        onBytes(fatti, tot);
+      }
+    }
+    await fout.datasync();
+    onBytes(fatti, tot);
+  } finally {
+    await fin.close().catch(() => undefined);
+    await fout.close().catch(() => undefined);
+  }
+}
+
 async function ensureDir(p: string): Promise<void> {
   if (!existsSync(p)) await mkdir(p, { recursive: true });
 }
@@ -550,15 +617,24 @@ function cleanTitle(job: Mp3JobInput): string {
 /** Lo stesso genere (o artista, o album) scritto in un altro modo — "rock"
  *  e "Rock", "Hip  Hop" e "Hip Hop" — non deve diventare una seconda cartella
  *  sul device: si riusa quella che c'e', livello per livello. */
+/** Le cartelle che ci sono gia' si riusano col loro nome, e un artista ha
+ *  una cartella sola: se e' gia' sotto un altro genere, l'album va li'.
+ *  Prima un album dei Dire Straits classificato Pop finiva in
+ *  Pop/Dire Straits accanto a Rock/Dire Straits (13/12/2026). Il confronto
+ *  ignora maiuscole, accenti, "The " e la punteggiatura (nomeConfronto). */
 async function riusaCartelle(base: string, folder: string): Promise<string> {
-  const norma = (s: string) => s.normalize("NFC").trim().replace(/\s+/g, " ").toLowerCase();
+  const parti = folder.split("/").filter(Boolean);
+  if (parti.length >= 3) {
+    const gia = await artistaSulDevice(base, parti[1]);
+    if (gia) { parti[0] = gia.genre; parti[1] = gia.artist; }
+  }
   const out: string[] = [];
   let dir = base;
-  for (const parte of folder.split("/").filter(Boolean)) {
+  for (const parte of parti) {
     let scelta = parte;
     try {
       const e = (await readdir(dir, { withFileTypes: true })).find(
-        (d) => d.isDirectory() && norma(d.name) === norma(parte));
+        (d) => d.isDirectory() && nomeConfronto(d.name) === nomeConfronto(parte));
       if (e) scelta = e.name;
     } catch {
       /* cartella che non c'e' ancora: si crea col nome dato */
@@ -569,23 +645,15 @@ async function riusaCartelle(base: string, folder: string): Promise<string> {
   return out.join("/");
 }
 
-function resolveTargetDir(req: Mp3ConvertRequest, folder: string): string {
-  if (req.mountPath) {
-    return join(req.mountPath, "music", folder);
-  }
-  if (req.localOutDir && req.localOutDir.trim().length > 0) {
-    return join(req.localOutDir, folder);
-  }
+function radiceMusica(req: Mp3ConvertRequest): string {
+  if (req.mountPath) return join(req.mountPath, "music");
+  if (req.localOutDir && req.localOutDir.trim().length > 0) return req.localOutDir;
   const home = process.env.HOME ?? process.env.USERPROFILE ?? process.cwd();
-  return join(home, "Documents", "Orion", "music-export", folder);
+  return join(home, "Documents", "Orion", "music-export");
 }
 
-async function uniquePath(target: string): Promise<string> {
-  if (!existsSync(target)) return target;
-  const { dir, name, ext } = parsePath(target);
-  let i = 1;
-  while (existsSync(join(dir, `${name} (${i})${ext}`))) i++;
-  return join(dir, `${name} (${i})${ext}`);
+function resolveTargetDir(req: Mp3ConvertRequest, folder: string): string {
+  return join(radiceMusica(req), folder);
 }
 
 export async function convertAndUpload(
@@ -593,13 +661,13 @@ export async function convertAndUpload(
   emit: Mp3ProgressEmitter,
 ): Promise<Mp3ConvertResponse> {
   let folder = sanitizeFolder(req.folder);
-  if (req.mountPath) folder = await riusaCartelle(join(req.mountPath, "music"), folder);
+  folder = await riusaCartelle(radiceMusica(req), folder);
   const targetDir = resolveTargetDir(req, folder);
   const suonaFlac = await deviceSuonaFlac(req.mountPath);
   await ensureDir(targetDir);
   const lufs = req.targetLufs ?? DEFAULT_LUFS;
 
-  const results: Mp3JobResult[] = [];
+  const results: Mp3JobResult[] = new Array(req.jobs.length);
 
   /* Il guadagno dell'album, misurato prima del giro sui brani che finiranno
      in FLAC (una richiesta e' un album: una cartella, una copertina). Con un
@@ -607,44 +675,53 @@ export async function convertAndUpload(
   let replayGainAlbumDb: number | undefined;
   if (suonaFlac && req.jobs.length > 1) {
     const daFlac: string[] = [];
+    let durata = 0;
     for (const job of req.jobs) {
       const s = await probeSource(job.sourcePath).catch(() => null);
       if (!s || s.codec === null) continue;
       const lossless = LOSSLESS_CODECS.has(s.codec);
       const copia = s.codec === "flac" && flacSuonabile(await leggiStreaminfo(job.sourcePath));
-      if (copia || lossless) daFlac.push(job.sourcePath);
+      if (copia || lossless) { daFlac.push(job.sourcePath); durata += s.durationSec ?? 0; }
     }
     if (daFlac.length > 1) {
-      emit({ jobIndex: 0, sourcePath: daFlac[0], phase: "probe" });
-      const l = await misuraLufsAlbum(daFlac);
+      emit({ jobIndex: -1, sourcePath: "", phase: "measure", percent: 0 });
+      const l = await misuraLufsAlbum(daFlac, durata || null, (pct) =>
+        emit({ jobIndex: -1, sourcePath: "", phase: "measure", percent: pct }));
+      emit({ jobIndex: -1, sourcePath: "", phase: "measure", percent: 100 });
       if (l !== null) replayGainAlbumDb = -18 - l;
     }
   }
 
-  for (let i = 0; i < req.jobs.length; i++) {
+  /* Due nomi uguali nello stesso invio: il secondo prende " (1)". Un file
+     che c'e' gia' sul device invece si sostituisce: rimandare un album lo
+     aggiorna, non lo raddoppia (13/12/2026). */
+  const usati = new Set<string>();
+  const nomeUscita = (job: Mp3JobInput, ext: ".mp3" | ".flac"): string => {
+    const base = buildOutputPath(targetDir, job, ext);
+    let p = base;
+    const { dir, name } = parsePath(base);
+    for (let k = 1; usati.has(p.toLowerCase()); k++) p = join(dir, `${name} (${k})${ext}`);
+    usati.add(p.toLowerCase());
+    return p;
+  };
+
+  interface Pronto {
+    ok: boolean;
+    error?: string;
+    tmpDir?: string;
+    tmpFile?: string;
+    outputPath: string;
+  }
+
+  /** Probe, misura, conversione in una cartella temporanea del PC: tutto
+   *  cio' che non tocca il device. Gira mentre il brano prima si copia. */
+  const prepara = async (i: number): Promise<Pronto> => {
     const job = req.jobs[i];
-
-    // Phase: probe
     emit({ jobIndex: i, sourcePath: job.sourcePath, phase: "probe" });
-
-    // Verifica esistenza sorgente.
     try {
       await stat(job.sourcePath);
     } catch (e) {
-      const msg = e instanceof Error ? e.message : String(e);
-      emit({
-        jobIndex: i,
-        sourcePath: job.sourcePath,
-        phase: "error",
-        error: msg,
-      });
-      results.push({
-        sourcePath: job.sourcePath,
-        outputPath: "",
-        ok: false,
-        error: msg,
-      });
-      continue;
+      return { ok: false, error: e instanceof Error ? e.message : String(e), outputPath: "" };
     }
 
     const source = await probeSource(job.sourcePath);
@@ -655,11 +732,16 @@ export async function convertAndUpload(
     const inFlac = suonaFlac && lossless && !copiaFlac;
     const copia = siCopia(source) || copiaFlac;
     const encoder = pickEncoderArgs(source);
-    const outputPath = await uniquePath(
-      buildOutputPath(targetDir, job, (copiaFlac || inFlac) ? ".flac" : ".mp3"));
+    const outputPath = nomeUscita(job, (copiaFlac || inFlac) ? ".flac" : ".mp3");
+
     /* ReplayGain 2: il guadagno che porta il brano a -18 LUFS. */
-    const lufsSrc = (copiaFlac || inFlac) ? await misuraLufs(job.sourcePath) : null;
-    const replayGainDb = lufsSrc !== null ? -18 - lufsSrc : undefined;
+    let replayGainDb: number | undefined;
+    if (copiaFlac || inFlac) {
+      emit({ jobIndex: i, sourcePath: job.sourcePath, phase: "measure", percent: 0 });
+      const l = await misuraLufs(job.sourcePath, source.durationSec, (pct) =>
+        emit({ jobIndex: i, sourcePath: job.sourcePath, phase: "measure", percent: pct }));
+      if (l !== null) replayGainDb = -18 - l;
+    }
 
     /* ⚠️ I canali non si gonfiano: un mono che diventa stereo raddoppia il
        file per niente, e il firmware il mono lo suona. Si taglia solo
@@ -672,51 +754,67 @@ export async function convertAndUpload(
     // coda (1-based), che riflette già l'ordine alfabetico dei sorgenti.
     const trackNo = parseLeadingTrackNo(parsePath(job.sourcePath).name) ?? i + 1;
 
-    // Phase: convert
-    emit({
-      jobIndex: i,
-      sourcePath: job.sourcePath,
-      phase: "convert",
-      percent: 0,
-    });
-
+    /* Tutto passa da una cartella temporanea del PC (dal 13/12/2026, prima
+       solo i FLAC): ffmpeg lavora a velocita' di disco e dice il vero, e la
+       parte lenta, la USB del device, si conta a byte in copiaSulDevice. */
+    const tmpDir = await mkdtemp(join(tmpdir(), "orion-music-"));
+    const tmpFile = join(tmpDir, basename(outputPath));
+    emit({ jobIndex: i, sourcePath: job.sourcePath, phase: "convert", percent: 0 });
     const r = await convertOne(
       job.sourcePath,
-      outputPath,
+      tmpFile,
       source.durationSec,
       lufs,
       encoder.args,
       { track: trackNo, title: cleanTitle(job), replayGainDb,
         replayGainAlbumDb: (copiaFlac || inFlac) ? replayGainAlbumDb : undefined },
-      (pct) =>
-        emit({
-          jobIndex: i,
-          sourcePath: job.sourcePath,
-          phase: "convert",
-          percent: pct,
-        }),
+      (pct) => emit({ jobIndex: i, sourcePath: job.sourcePath, phase: "convert", percent: pct }),
       copia ? null : { sampleRate: frequenzaUscita(source), channels: canali },
       inFlac ? argsFlac(source) : null,
     );
-
     if (!r.ok) {
-      emit({
-        jobIndex: i,
-        sourcePath: job.sourcePath,
-        phase: "error",
-        error: r.error,
-      });
-      results.push({
-        sourcePath: job.sourcePath,
-        outputPath,
-        ok: false,
-        error: r.error,
-      });
+      await rm(tmpDir, { recursive: true, force: true }).catch(() => undefined);
+      return { ok: false, error: r.error, outputPath };
+    }
+    return { ok: true, tmpDir, tmpFile, outputPath };
+  };
+
+  /* Il brano dopo si prepara mentre questo si copia: il PC converte in
+     pochi secondi, la USB del device e' il collo di bottiglia. */
+  let prossimo: Promise<Pronto> | null = req.jobs.length > 0 ? prepara(0) : null;
+  for (let i = 0; i < req.jobs.length; i++) {
+    const job = req.jobs[i];
+    const pronto = await (prossimo as Promise<Pronto>).catch(
+      (e): Pronto => ({ ok: false, error: e instanceof Error ? e.message : String(e), outputPath: "" }));
+    prossimo = i + 1 < req.jobs.length ? prepara(i + 1) : null;
+    /* senza questo, un errore del prossimo mentre si copia questo sarebbe
+       "non gestito" finche' il giro non ci arriva */
+    prossimo?.catch(() => undefined);
+
+    let ok = pronto.ok;
+    let error = pronto.error;
+    if (ok && pronto.tmpFile) {
+      try {
+        await rm(pronto.outputPath, { force: true });
+        await copiaSulDevice(pronto.tmpFile, pronto.outputPath, (fatti, totali) =>
+          emit({ jobIndex: i, sourcePath: job.sourcePath, phase: "copy",
+                 percent: totali > 0 ? (fatti / totali) * 100 : 100,
+                 bytesDone: fatti, bytesTotal: totali }));
+      } catch (e) {
+        ok = false;
+        error = e instanceof Error ? e.message : String(e);
+        await rm(pronto.outputPath, { force: true }).catch(() => undefined);
+      }
+    }
+    if (pronto.tmpDir) await rm(pronto.tmpDir, { recursive: true, force: true }).catch(() => undefined);
+
+    if (!ok) {
+      emit({ jobIndex: i, sourcePath: job.sourcePath, phase: "error", error });
+      results[i] = { sourcePath: job.sourcePath, outputPath: pronto.outputPath, ok: false, error };
       continue;
     }
-
     emit({ jobIndex: i, sourcePath: job.sourcePath, phase: "done", percent: 100 });
-    results.push({ sourcePath: job.sourcePath, outputPath, ok: true });
+    results[i] = { sourcePath: job.sourcePath, outputPath: pronto.outputPath, ok: true };
   }
 
   // Album cover → cover.bin (1bpp 200×200) nella root dell'album. La scelta
