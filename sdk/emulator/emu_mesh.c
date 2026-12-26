@@ -13,7 +13,18 @@
  *     "delivered" after 3 s and answered after 5. Direct messages to LONT
  *     always fail, to see what a failure looks like;
  *   - one text every 2 s, 1..233 bytes, a queue of 8 events that opens at
- *     the first on(), send() or receive().
+ *     the first on(), send() or receive();
+ *   - keys (0.11.0): BASE and every third made-up node have no public key,
+ *     so a direct message to them fails at once with error 39, as a real
+ *     node does; request_info() brings the key 3 s later. Every fifth
+ *     made-up node is heard via MQTT. MV starts as a favourite; LONT fails
+ *     with error 5 (nobody confirmed).
+ *   - node card and traceroute (0.12.0): every node has a hardware model,
+ *     a role (PNT is a router), voltage, channel use and uptime. A
+ *     traceroute answers after 1.5 s plus one per hop, through PNT and
+ *     RIFU (and a relay that does not say who it is, for nodes 3 hops
+ *     away); LONT never answers (60 s, as on the device), BASE answers
+ *     error 8. One every 30 s.
  *
  *     ORION_MESH=off ./orion-emu app.lua      a unit without the module
  *     ORION_MESH_NODES=80 ./orion-emu app.lua  a big network: the seven plus
@@ -116,6 +127,33 @@ static int      storia_n;
 static uint32_t storia_ms[STORIA];
 static uint32_t cambio = 1u;
 static int      hop = 3;
+/* 0.11.0: per node index. chiave_ms: 0 = key held, UINT32_MAX = none, else
+   the tick it arrives at (after request_info) */
+static uint32_t chiave_ms[N_MAX];
+static bool     chiavi_pronte, pref[N_MAX];
+static bool     chiave_attesa;
+
+static int indice(uint32_t num)
+{
+    for (int i = 0; i < N_NODI; i++) if (nodo_i(i)->num == num) return i;
+    return -1;
+}
+
+static void chiavi_init(void)
+{
+    if (chiavi_pronte) return;
+    chiavi_pronte = true;
+    for (int i = 0; i < N_MAX; i++) {
+        chiave_ms[i] = ((i == 5) || ((i >= N_FISSI) && (i % 3 == 0))) ? UINT32_MAX : 0u;
+        pref[i] = (i == 1);
+    }
+}
+
+static bool ha_chiave(int i)
+{
+    chiavi_init();
+    return (i >= 0) && (chiave_ms[i] != UINT32_MAX) && ((int32_t)(HAL_GetTick() - chiave_ms[i]) >= 0);
+}
 static bool     ble_on = false, suono = true;
 
 static void ricorda(uint32_t da, uint32_t a, uint32_t id, int ch, bool uscita, const char *t, float snr)
@@ -197,13 +235,27 @@ static void avanza(void)
     }
     if (stato != ORION_MESH_READY) return;
 
+    if (chiave_attesa) {                         /* a key asked for has come */
+        chiave_attesa = false;
+        for (int i = 0; i < N_NODI; i++)
+            if ((chiave_ms[i] != 0u) && (chiave_ms[i] != UINT32_MAX)) {
+                if ((int32_t)(ora - chiave_ms[i]) >= 0) { chiave_ms[i] = 0u; cambio++; printf("mesh: key of !%08lx received\n", (unsigned long)nodo_i(i)->num); }
+                else chiave_attesa = true;
+            }
+    }
+
     for (int i = 0; i < ATTESE; i++)
         if (attese[i].viva && ((int32_t)(ora - attese[i].quando) >= 0)) {
             const orion_mesh_event_t *e = &attese[i].ev;
             attese[i].viva = false;
             if (e->type == ORION_MESH_EV_ACK) {
                 for (int k = 0; k < storia_n; k++)
-                    if (storia[k].outgoing && (storia[k].id == e->id) && (storia[k].delivery < e->delivery || e->delivery == ORION_MESH_FAILED)) { storia[k].delivery = e->delivery; cambio++; }
+                    if (storia[k].outgoing && (storia[k].id == e->id) && (storia[k].delivery < e->delivery || e->delivery == ORION_MESH_FAILED)) {
+                        storia[k].delivery = e->delivery;
+                        /* the routing error rides in `channel`, which an ACK does not use */
+                        if (e->delivery == ORION_MESH_FAILED) storia[k].error = e->channel;
+                        cambio++;
+                    }
             } else if (e->type == ORION_MESH_EV_TEXT) {
                 ricorda(e->from, e->to, e->id, e->channel, false, e->text, e->snr);
             }
@@ -253,6 +305,21 @@ static void copia(const nodo_t *n, orion_mesh_node_t *o)
         o->pos_age_s = n->heard + 30;
         o->pos_err_m = (n->num == 0x33445566u) ? 1400 : 0;
     }
+    {
+        const int i = indice(n->num);
+        o->key = (n->num == IO) || ha_chiave(i);
+        o->favorite = (i >= 0) && pref[i];
+        o->mqtt = (i >= N_FISSI) && (i % 5 == 0);
+        o->no_dm = (n->num == 0x33445566u);      /* the repeater on the hill */
+        /* 0.12.0: the card */
+        static const int hw[] = { 9, 9, 31, 43, 31, 50, 9 };   /* RAK4631, STATION_G2, HELTEC_V3, T_DECK */
+        o->hw_model = (i >= 0 && i < N_FISSI) ? hw[i] : 43;
+        o->role = (n->num == 0x33445566u) ? 2 : 0;
+        o->voltage_mv = (n->batt > 100) ? 0 : 3300 + n->batt * 9;
+        o->ch_util_x10 = 50 + 37 * ((i < 0 ? 0 : i) % 9);
+        o->air_util_x10 = 3 + 11 * ((i < 0 ? 0 : i) % 7);
+        o->uptime_s = 3600 * (1 + (i < 0 ? 0 : i) * 7) + 125;
+    }
 }
 
 static bool m_me(orion_mesh_node_t *o)
@@ -301,10 +368,19 @@ static orion_result_t m_send(const char *utf8, int n, uint32_t to, int ch, bool 
 
     memset(&e, 0, sizeof e);
     e.type = ORION_MESH_EV_ACK; e.id = prossimo_id; e.to = to;
+    if ((to != ORION_MESH_BROADCAST) && !ha_chiave(indice(to))) {
+        /* the node refuses before sending: no key for it (Routing error 39) */
+        e.delivery = ORION_MESH_FAILED; e.channel = 39;
+        piu_tardi(100u, &e);
+        /* the service then asks for the key by itself, as on the device */
+        { const int i = indice(to); if (i >= 0 && chiave_ms[i] == UINT32_MAX) { chiave_ms[i] = HAL_GetTick() + 5000u; chiave_attesa = true; } }
+        prossimo_id++;
+        return ORION_OK;
+    }
     e.delivery = ORION_MESH_RELAYED;
     piu_tardi(1200u, &e);
     if (to != ORION_MESH_BROADCAST) {
-        if (to == LONT) { e.delivery = ORION_MESH_FAILED; piu_tardi(6000u, &e); }
+        if (to == LONT) { e.delivery = ORION_MESH_FAILED; e.channel = 5; piu_tardi(6000u, &e); }
         else {
             orion_mesh_event_t r;
             if (ack) { e.delivery = ORION_MESH_DELIVERED; piu_tardi(3000u, &e); }
@@ -420,6 +496,84 @@ static bool m_set_bluetooth(bool on)
 }
 static bool m_sound(int set) { if (set >= 0) suono = (set != 0); return suono; }
 
+/* --- 0.11.0 --- */
+/* ---- 0.12.0: traceroute ---- */
+static orion_mesh_trace_t tr;
+static uint32_t tr_pronto_ms, tr_inviato_ms;    /* when the answer arrives, when sent */
+
+static int m_traceroute(uint32_t to)
+{
+    const int i = indice(to);
+    const uint32_t ora = HAL_GetTick();
+    avanza();
+    if (stato != ORION_MESH_READY) return 1;
+    if ((i < 0) || (to == IO)) return 3;
+    static uint32_t ultimo;
+    if ((tr.state != 0) && ((ora - ultimo) < 30000u)) return 2;
+    ultimo = ora; tr_inviato_ms = ora;
+    memset(&tr, 0, sizeof tr);
+    tr.to = to; tr.state = 1;
+    const int hops = nodo_i(i)->hops < 0 ? 1 : nodo_i(i)->hops;
+    tr_pronto_ms = ora + 1500u + 1000u * (uint32_t)hops;
+    printf("mesh: traceroute to !%08lx\n", (unsigned long)to);
+    return 0;
+}
+
+static bool m_trace(orion_mesh_trace_t *o)
+{
+    const uint32_t ora = HAL_GetTick();
+    if (tr.state == 0) return false;
+    if (tr.state == 1) {
+        const int i = indice(tr.to);
+        if (tr.to == LONT) {
+            if ((int32_t)(ora - (tr_pronto_ms + 60000u)) >= 0) { tr.state = 3; tr.error = 0; }
+        } else if (nodo_i(i)->num == 0x44556677u) {
+            if ((int32_t)(ora - tr_pronto_ms) >= 0) { tr.state = 3; tr.error = 8; }
+        } else if ((int32_t)(ora - tr_pronto_ms) >= 0) {
+            /* relays: PNT, RIFU and an anonymous one, as many as the hops */
+            static const uint32_t via[] = { 0x33445566u, 0x1B2C3D4Eu, 0xFFFFFFFFu };
+            const int h = nodo_i(i)->hops < 0 ? 0 : (nodo_i(i)->hops > 3 ? 3 : nodo_i(i)->hops);
+            for (int k = 0; k < h; k++) {
+                tr.towards[k] = via[k];
+                tr.back[k] = via[h - 1 - k];
+            }
+            tr.n_towards = tr.n_back = h;
+            tr.n_snr_towards = tr.n_snr_back = h + 1;
+            for (int k = 0; k <= h; k++) {
+                tr.snr_towards[k] = (int8_t)(4 * (6 - 5 * k));
+                tr.snr_back[k] = (int8_t)(4 * (5 - 4 * k) - 2);
+            }
+            if (h == 3) tr.snr_towards[2] = -128;       /* the anonymous one */
+            tr.state = 2;
+            cambio++;
+            printf("mesh: traceroute answered, %d relays\n", h);
+        }
+    }
+    *o = tr;
+    o->age_s = (int)((ora - tr_inviato_ms) / 1000u);
+    return true;
+}
+
+static bool m_request_info(uint32_t to)
+{
+    const int i = indice(to);
+    avanza();
+    if ((stato != ORION_MESH_READY) || (i < 0) || (to == IO)) return false;
+    chiavi_init();
+    printf("mesh: our info sent to !%08lx, asking for its own\n", (unsigned long)to);
+    if (chiave_ms[i] == UINT32_MAX) { chiave_ms[i] = HAL_GetTick() + 3000u; chiave_attesa = true; }
+    return true;
+}
+static bool m_favorite(uint32_t num, bool on)
+{
+    const int i = indice(num);
+    if ((stato != ORION_MESH_READY) || (i < 0) || (num == IO)) return false;
+    chiavi_init();
+    pref[i] = on; cambio++;
+    printf("mesh: !%08lx %s favourites\n", (unsigned long)num, on ? "added to" : "removed from");
+    return true;
+}
+
 static void m_close(void)
 {
     coda_aperta = false;
@@ -435,4 +589,6 @@ const orion_mesh_t ORION_MESH = {
     .off = m_off, .changed = m_changed, .msg_count = m_msg_count, .msg = m_msg,
     .unread = m_unread, .mark_read = m_mark_read, .radio = m_radio,
     .set_hop = m_set_hop, .set_bluetooth = m_set_bluetooth, .sound = m_sound,
+    .request_info = m_request_info, .favorite = m_favorite,
+    .traceroute = m_traceroute, .trace = m_trace,
 };

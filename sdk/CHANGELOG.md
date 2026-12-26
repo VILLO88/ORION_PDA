@@ -4,6 +4,30 @@ Le correzioni che prima stavano in mezzo alle pagine ("fino al 16 settembre non
 era vero…") sono qui. Le pagine descrivono come funziona adesso; per sapere se un
 comportamento dipende dalla versione del firmware, guarda questo elenco.
 
+## 26 dicembre 2026 · chiavi, preferiti, scheda del nodo e traceroute (API 0.11.0 e 0.12.0, firmware V3 0.37)
+
+I messaggi diretti a nodi lontani 2-3 hop che «fallivano subito» erano il
+nodo che li **rifiuta** senza la chiave pubblica del destinatario
+(Meshtastic 2.5+ li cifra con quella, errore 39).
+
+- **API 0.11.0.** I nodi hanno `key`, `favorite`, e quando sono veri `mqtt`
+  e `no_dm`. `orion.mesh.request_info(to)` scambia le informazioni (e le
+  chiavi) con un nodo; `orion.mesh.favorite(to, on)` lo mette fra i
+  preferiti del nodo, che non lo toglie mai dalla sua memoria. Un messaggio
+  fallito porta l'errore di instradamento di Meshtastic. ORION chiede le
+  chiavi da solo quando un diretto fallisce per una chiave.
+- `orion.mesh.nodes(false, "list")` rende nodi leggeri per un elenco di
+  destinazioni (metà della memoria): 79 nodi completi non entravano.
+- **API 0.12.0.** `node(num)` ha anche modello (`hw_model`), ruolo, tensione,
+  uso del canale, airtime e uptime. `orion.mesh.traceroute(to)` chiede la
+  strada nei due versi, `orion.mesh.trace()` dice l'ultima risposta, con il
+  segnale a ogni passo.
+- L'app Mesh mostra preferiti (tasto F), `nokey`, `net`, `nodm`, `far`
+  (oltre il nostro hop limit), gli errori a parole, e una scheda del nodo con
+  il traceroute (ENTER su un nodo). È fatta di quattro moduli in
+  `data/mesh/`: `main`, `map`, `card`, `settings`, più `hw.txt`.
+
+
 ## 6 dicembre 2026 · meno memoria per una mesh affollata (API 0.10.0)
 
 Su una rete con molti nodi e la storia piena, l'app Mesh poteva finire la

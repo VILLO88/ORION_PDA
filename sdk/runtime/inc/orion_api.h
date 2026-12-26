@@ -20,7 +20,7 @@
 #include <stdbool.h>
 #include <stddef.h>
 
-#define ORION_API_VERSION   0x000A00u    /* 0.10.0 mesh.messages(..., last); 0.9.0 FLAC, music seek; 0.8.0 mesh history and node settings; 0.7.0 gps, video; 0.6.0 music queue, recorder info; 0.5.0 sleep_after, status bar, bitmap; 0.4.0 alarms, looper; 0.3.0 mesh; 0.2.0 gpio, i2c and ble */
+#define ORION_API_VERSION   0x000C00u    /* 0.12.0 mesh node card, traceroute; 0.11.0 mesh keys, favourites, request_info; 0.10.0 mesh.messages(..., last); 0.9.0 FLAC, music seek; 0.8.0 mesh history and node settings; 0.7.0 gps, video; 0.6.0 music queue, recorder info; 0.5.0 sleep_after, status bar, bitmap; 0.4.0 alarms, looper; 0.3.0 mesh; 0.2.0 gpio, i2c and ble */
 
 #define ORION_SCREEN_W     536
 #define ORION_SCREEN_H     336
@@ -650,7 +650,37 @@ typedef struct {
     int32_t  lat_e7, lon_e7;              /* 1e-7 degrees, if pos_ok        */
     int      pos_age_s;                   /* -1 = unknown                   */
     int      pos_err_m;                   /* rounding of a public position, 0 = exact */
+    /* since 0.11.0: whether a direct message can go. Meshtastic 2.5+
+       ciphers it with the recipient's public key, and our node refuses it
+       at once (error 39) when it does not hold that key. */
+    bool     key;                         /* our node holds its public key  */
+    bool     mqtt;                        /* heard through the internet     */
+    bool     no_dm;                       /* it takes no messages (routers) */
+    bool     favorite;                    /* favourite in our node: never evicted */
+    /* since 0.12.0, for a node card */
+    int      hw_model;                    /* Meshtastic HardwareModel, -1 = unknown */
+    int      role;                        /* Config.DeviceConfig.Role, -1 = unknown */
+    int      voltage_mv;                  /* 0 = unknown                    */
+    int      ch_util_x10;                 /* channel use it sees, 0.1 %; -1 = unknown */
+    int      air_util_x10;                /* its own airtime, last hour, 0.1 %; -1 = unknown */
+    int      uptime_s;                    /* since it booted, now; -1 = unknown */
 } orion_mesh_node_t;
+
+/** The last traceroute (since 0.12.0). `towards` are the relays from us to
+ *  `to`, `back` those from `to` to us; 0xFFFFFFFF = a relay that did not say
+ *  who it is. snr_towards[i] is how hop i heard the one before (one more
+ *  than the relays: the last is `to`); snr_back the same, the last being
+ *  us. SNR in dB x4, -128 = unknown. */
+#define ORION_MESH_TRACE_MAX 8
+typedef struct {
+    uint32_t to;
+    int      state;                       /* 0 none, 1 waiting, 2 done, 3 failed */
+    int      error;                       /* failed: routing error, 0 = no answer */
+    int      age_s;                       /* since it was sent              */
+    int      n_towards, n_back, n_snr_towards, n_snr_back;
+    uint32_t towards[ORION_MESH_TRACE_MAX], back[ORION_MESH_TRACE_MAX];
+    int8_t   snr_towards[ORION_MESH_TRACE_MAX + 1], snr_back[ORION_MESH_TRACE_MAX + 1];
+} orion_mesh_trace_t;
 
 /** A message of the history the service keeps in RAM (since 0.8.0): the
  *  last 64 of all conversations together, reloaded from the microSD when
@@ -776,6 +806,20 @@ typedef struct {
     bool           (*set_bluetooth)(bool on);
     /** The beep on a message (a system setting). set < 0 reads it. */
     bool           (*sound)(int set);
+
+    /* since 0.11.0 */
+    /** Sends our node's info to `to` and asks for its own: how two nodes
+     *  get each other's keys. false = not ready. */
+    bool           (*request_info)(uint32_t to);
+    /** Favourite or not, in our node. false = not ready or not sent. */
+    bool           (*favorite)(uint32_t num, bool on);
+
+    /* since 0.12.0 */
+    /** Asks `to` for the route both ways. 0 sent, 1 not ready, 2 too soon
+     *  (one every 30 s: the firmware turns faster ones down), 3 error. */
+    int            (*traceroute)(uint32_t to);
+    /** The last traceroute. false = none since the radio went on. */
+    bool           (*trace)(orion_mesh_trace_t *out);
 } orion_mesh_t;
 
 /* ==========================================================================

@@ -20,10 +20,13 @@
 -- second becomes accented, as in the note editor. The draft stays while
 -- the app is open.
 --
--- Needs API 0.8.0 (orion.mesh history and node settings).
+-- Needs API 0.8.0 (orion.mesh history and node settings); keys and
+-- favourites want 0.11.0, the node card and the traceroute 0.12.0.
 --
--- THIS FILE IS ONLY THE LOADER. The app is data/main.lua and data/map.lua
--- (in /apps/data/mesh/): 37 KB of source, more than a script may be, and
+-- THIS FILE IS ONLY THE LOADER. The app is data/main.lua, plus map.lua
+-- (map and GPS), card.lua (node card and traceroute), settings.lua and
+-- hw.txt (the hardware names), all in /apps/data/mesh/; the modules are
+-- loaded only while their page is open. 37 KB of source, more than a script may be, and
 -- on the board its compiled code alone took half of the 128 KB heap. So
 -- each module is compiled once, saved as bytecode without debug
 -- information (string.dump(f, true): about a third smaller in memory, no

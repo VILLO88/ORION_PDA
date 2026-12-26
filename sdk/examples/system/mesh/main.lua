@@ -24,7 +24,9 @@ local SLEEP_S = { 5, 10, 30, 0 }
 -- ---------------------------------------------------------------------------
 -- state
 -- ---------------------------------------------------------------------------
-local view = "chat"                    -- chat | where | gps | map
+local view = "chat"                    -- chat | where | gps | map | card
+local card_num = nil                   -- the node the card shows
+local card_from = "where"              -- where ESC goes back from the card
 local dest, chan = BCAST, 0            -- the conversation
 local draft, cur = "", 0               -- panel bytes: ASCII and 0x80..0x87
 local held = nil                       -- {pos, ch, t}: a vowel that may become accented
@@ -112,7 +114,11 @@ local function refresh_nodes(all, with_pos)
     if all then
         -- the map asks for light nodes (API 0.10.0): number, short name,
         -- heard, position; an older firmware sends full ones, which work too
-        nodes = M.nodes(with_pos, with_pos) or {}
+        -- the list asks for list nodes (API 0.11.0): 79 full ones did not
+        -- fit the 128 KB on the board
+        if with_pos then nodes = M.nodes(true, true) or {}
+        elseif M.request_info then nodes = M.nodes(false, "list") or {}
+        else nodes = M.nodes() or {} end
         for _, n in ipairs(nodes) do by_num[n.num] = n end
     end
     local me = M.me()
@@ -166,10 +172,21 @@ end
 -- On a channel nobody answers: the best is hearing a neighbour repeat it.
 -- In a direct chat the recipient's node confirms. Words, not [>]/[X]: on
 -- the bench [X] was read as "received".
+-- Routing errors in words. 39 and 35 are about keys: Meshtastic 2.5+
+-- ciphers a direct message with the recipient's key, and the service asks
+-- for it by itself when one of these comes back.
+local ERR = { [39] = "no key yet, asked", [35] = "it lacks our key, sent",
+              [5] = "no answer", [3] = "timeout", [8] = "no answer",
+              [9] = "radio busy", [38] = "too many", [7] = "too long",
+              [6] = "no channel", [34] = "key error", [1] = "no route" }
+
 local function mark(m)
     if not m.outgoing then return "" end
     local d = m.delivery
-    if d == "failed" then return (m.to == BCAST) and " [nobody]" or " [failed]" end
+    if d == "failed" then
+        if m.to == BCAST then return " [nobody]" end
+        return " [" .. (ERR[m.error or 0] or ("failed " .. (m.error or "?"))) .. "]"
+    end
     if d == "delivered" then return " [delivered]" end
     if d == "relayed" then return (m.to == BCAST) and " [heard]" or " [relayed]" end
     return " [...]"
@@ -282,6 +299,17 @@ end
 local function send()
     if draft == "" then return end
     if dest == BCAST and not channel_exists(chan) then chan = 0 end
+    -- A direct message to a node whose key our node lacks is refused at once
+    -- (error 39): ask for the key instead, and keep the draft. Notices fit
+    -- in ~18 characters beside a long conversation title.
+    if dest ~= BCAST then
+        local n = node(dest)
+        if n and n.no_dm then notice("Takes no messages"); return end
+        if n and n.key == false and M.request_info then
+            notice(M.request_info(dest) and "Key asked, retry" or "No key yet")
+            return
+        end
+    end
     -- always asking for an ACK, as the phone apps do: a direct message is
     -- confirmed by the recipient, a channel message by a neighbour repeating it
     local opts = { channel = (dest == BCAST) and chan or 0, ack = true }
@@ -298,19 +326,26 @@ end
 -- ---------------------------------------------------------------------------
 -- destinations: channels, direct chats, nodes
 -- ---------------------------------------------------------------------------
-local entries, n_chan, n_dm = {}, 0, 0
+local entries, n_chan, n_dm, n_fav = {}, 0, 0, 0
 
-local function entry_key(e) return e.kind .. ":" .. (e.num or e.chan) end
+-- An entry is a bare number, the channel index or the node number: what it
+-- is follows from where it sits (channels, then direct chats, then nodes).
+-- A table per row cost ~8 KB with 80 nodes, and the list of all of them sat
+-- at the edge of the 128 KB on the board (26/12/2026).
+local function entry_kind(i)
+    return (i <= n_chan) and "chan" or (i <= n_chan + n_dm) and "dm" or "node"
+end
+local function entry_key(i) return entry_kind(i) .. ":" .. entries[i] end
 
 local function build_list(partners)
     entries = {}
-    for _, ch in ipairs(channels) do entries[#entries + 1] = { kind = "chan", chan = ch.index } end
+    for _, ch in ipairs(channels) do entries[#entries + 1] = ch.index end
     n_chan = #entries
     local seen_dm = {}
     local function add_dm(num)
         if num == 0 or num == me_num or seen_dm[num] then return end
         seen_dm[num] = true
-        entries[#entries + 1] = { kind = "dm", num = num }
+        entries[#entries + 1] = num
     end
     -- the one we are about to start, before it has a message
     if dest ~= BCAST then add_dm(dest) end
@@ -318,21 +353,28 @@ local function build_list(partners)
     n_dm = #entries - n_chan
     -- nodes: fewer hops first, unknown last, then by name. Not by age: the
     -- row under the cursor would keep jumping.
+    -- favourites first and always, heard lately or not: they are the ones
+    -- the user wants to reach, and the node keeps their key
     local ns = {}
+    n_fav = 0
     for _, n in ipairs(nodes) do
-        if n.num ~= me_num and not seen_dm[n.num] and (all_nodes or heard_lately(n)) then ns[#ns + 1] = n end
+        if n.num ~= me_num and not seen_dm[n.num] and (n.favorite or all_nodes or heard_lately(n)) then
+            ns[#ns + 1] = n
+            if n.favorite then n_fav = n_fav + 1 end
+        end
     end
     table.sort(ns, function(a, b)
+        if (a.favorite or false) ~= (b.favorite or false) then return a.favorite == true end
         local ha, hb = a.hops or 99, b.hops or 99
         if ha ~= hb then return ha < hb end
         if a.short_name ~= b.short_name then return a.short_name < b.short_name end
         return (a.num & 0xFFFFFFFF) < (b.num & 0xFFFFFFFF)
     end)
-    for _, n in ipairs(ns) do entries[#entries + 1] = { kind = "node", num = n.num } end
+    for _, n in ipairs(ns) do entries[#entries + 1] = n.num end
 end
 
 local function sel_index()
-    for i, e in ipairs(entries) do if entry_key(e) == sel_key then return i end end
+    for i = 1, #entries do if entry_key(i) == sel_key then return i end end
     return math.min(1, #entries)
 end
 
@@ -346,37 +388,52 @@ local function envelope(right, y, n, c)
     G.text(x + 20, y, t, c, 2)
 end
 
+-- Our node's hop limit: a node farther than that is not reached by what we
+-- send, nor its answer by us. nil until the node's settings are read.
+local function hop_limit()
+    local r = M.radio()
+    return r and r.known and r.hop or nil
+end
+
+local function far(n, lim) return lim and n and n.hops and n.hops > lim end
+
 local function draw_where()
     local vis = visible_rows()
+    local lim = hop_limit()
     local si = sel_index()
     if si < list_top then list_top = math.max(1, si) end
     if si >= list_top + vis then list_top = si - vis + 1 end
     for r = 0, vis - 1 do
         local i = list_top + r
-        local e = entries[i]
-        if not e then break end
+        local v = entries[i]
+        if not v then break end
+        local kind = entry_kind(i)
         local y = LIST_Y + r * ROW
         local on = (i == si)
         local c = on and WHITE or BLACK
         local here, unread, s = false, 0, ""
         if on then G.fill_rect(6, y - 2, W - 12, ROW, BLACK) end
-        if e.kind == "chan" then
-            here = (dest == BCAST and e.chan == chan)
-            unread = M.unread(nil, e.chan)
-            s = pad(channel_name(e.chan), 22) .. " " .. pad((e.chan == 0) and "primary" or "", 7)
+        if kind == "chan" then
+            here = (dest == BCAST and v == chan)
+            unread = M.unread(nil, v)
+            s = pad(channel_name(v), 22) .. " " .. pad((v == 0) and "primary" or "", 7)
         else
-            local n = node(e.num)
+            local n = node(v)
             local et = age_text(n and n.heard)
-            if e.kind == "dm" then
-                here = (dest == e.num)
-                unread = M.unread(e.num)
-                s = "@" .. pad(name(e.num), 5) .. " " .. pad(n and n.long_name or "", 17) .. " " .. string.format("%4s", et)
+            if kind == "dm" then
+                here = (dest == v)
+                unread = M.unread(v)
+                s = ((n and n.favorite) and "*" or "@") .. pad(name(v), 5) .. " "
+                    .. pad(n and n.long_name or "", 17) .. " " .. string.format("%4s", et)
+                    .. (far(n, lim) and " far" or (n and n.key == false) and " nokey" or "")
             else
                 local hp = (n.hops == 0) and "direct" or (n.hops and (n.hops .. " hop")) or "- hop"
-                local sn = (n.snr and n.hops == 0) and string.format("%+.0fdB", n.snr) or ""
+                -- what decides whether a message can reach it, before the SNR
+                local sn = n.mqtt and "net" or n.no_dm and "nodm" or far(n, lim) and "far" or (n.key == false) and "nokey"
+                           or ((n.snr and n.hops == 0) and string.format("%+.0fdB", n.snr) or "")
                 -- no name yet: shown as Meshtastic does, by its id
-                s = pad(n.short_name ~= "" and n.short_name or hex4(n.num), 4) .. " "
-                    .. pad(n.long_name ~= "" and n.long_name or n.id, 16) .. " "
+                s = (n.favorite and "*" or " ") .. pad(n.short_name ~= "" and n.short_name or hex4(n.num), 4) .. " "
+                    .. pad(n.long_name ~= "" and n.long_name or string.format("!%08x", n.num & 0xFFFFFFFF), 16) .. " "
                     .. string.format("%4s", et) .. " " .. pad(hp, 6) .. " " .. sn
             end
         end
@@ -384,7 +441,9 @@ local function draw_where()
         G.text(10, y, s, c, 2)
         if unread > 0 then envelope(W - 12, y, unread, c) end
         -- a line under the last channel and under the last direct chat
-        if i == n_chan or (n_dm > 0 and i == n_chan + n_dm) then G.fill_rect(6, y + ROW - 3, W - 12, 1, c) end
+        if i == n_chan or (n_dm > 0 and i == n_chan + n_dm) or (n_fav > 0 and i == n_chan + n_dm + n_fav) then
+            G.fill_rect(6, y + ROW - 3, W - 12, 1, c)
+        end
     end
     if #entries == n_chan + n_dm then
         local r = #entries - list_top + 1
@@ -400,33 +459,40 @@ end
 -- The app as one file is over the 32 KB a script may be, and most users
 -- never open the map: it costs no heap until then.
 -- ---------------------------------------------------------------------------
-local mapmod = nil
+-- The modules in data/ (map, card, settings): loaded when their page
+-- opens, dropped when it closes. Loading needs room: the copies of what the
+-- service holds go first, refresh_data() reads them again afterwards.
+local mods = {}
+local function get_module(name, env)
+    local m = mods[name]
+    if m == nil then
+        nodes, by_num, channels, msgs, partners, data_seen = {}, {}, {}, {}, {}, nil
+        entries = {}
+        collectgarbage()
+        local fn, why = load_module(name)
+        -- "cannot open" when the file is not installed, or "not enough memory"
+        if not fn then m = false; notice(name .. ": " .. tostring(why):sub(1, 24))
+        else m = fn()(env()) end
+        mods[name] = m
+    end
+    return m or nil
+end
+
+local function drop_module(name)
+    if mods[name] ~= nil then mods[name] = nil; collectgarbage() end
+end
 
 local function map_module()
-    if mapmod == nil then
-        -- compiling the module needs room: the copies of what the service
-        -- holds go first, refresh_data() reads them again afterwards
-        nodes, by_num, channels, msgs, partners, data_seen = {}, {}, {}, {}, {}, nil
-        collectgarbage()
-        local fn, why = load_module("map")
-        if not fn then
-            -- "cannot open" when the file is not installed, or "not enough memory"
-            mapmod = false
-            notice("Map: " .. tostring(why):sub(1, 24))
-        else
-            mapmod = fn()({
-                G = G, M = M, ROW = ROW, LIST_Y = LIST_Y, FOOT_Y = FOOT_Y, ONLINE_S = ONLINE_S,
-                line_text = line_text, age_text = age_text, duration = duration, pad = pad, name = name,
-                heard_lately = heard_lately,
-                nodes = function() return nodes end,
-                me = function() return me_num end,
-                all = function() return all_nodes end,
-                set_all = function(v) all_nodes = v end,
-                gps_view = function() view = "gps" end,
-            })
-        end
-    end
-    return mapmod or nil
+    return get_module("map", function() return {
+        G = G, M = M, ROW = ROW, LIST_Y = LIST_Y, FOOT_Y = FOOT_Y, ONLINE_S = ONLINE_S,
+        line_text = line_text, age_text = age_text, duration = duration, pad = pad, name = name,
+        heard_lately = heard_lately,
+        nodes = function() return nodes end,
+        me = function() return me_num end,
+        all = function() return all_nodes end,
+        set_all = function(v) all_nodes = v end,
+        gps_view = function() view = "gps" end,
+    } end)
 end
 
 -- ---------------------------------------------------------------------------
@@ -475,6 +541,8 @@ local function refresh_data()
     if key == data_seen then return end
     nodes, by_num, channels, msgs, partners = {}, {}, {}, {}, {}
     collectgarbage()
+    -- the card asks node(num) for the few names a route has: the list of
+    -- 80 nodes next to the card module did not fit
     refresh_nodes(view == "where" or view == "map", view == "map")
     refresh_channels()
     if view == "chat" then
@@ -491,6 +559,18 @@ local function refresh_data()
     data_seen = key
 end
 
+local function card_module()
+    return get_module("card", function() return {
+        G = G, M = M, ROW = ROW, LIST_Y = LIST_Y, FOOT_Y = FOOT_Y,
+        line_text = line_text, age_text = age_text, duration = duration, name = name,
+        notice = notice, me = function() return me_num end,
+    } end)
+end
+
+local function open_card(num, from)
+    card_num, card_from, view = num, from, "card"
+end
+
 local function draw()
     local st = M.state()
     -- The map module is loaded BEFORE the data: it drops what is held to
@@ -498,13 +578,17 @@ local function draw()
     -- read again on top of itself. Leaving the map and the GPS page, it is
     -- dropped: its room goes back to the chat.
     local mm = (view == "gps" or view == "map") and map_module() or nil
-    if mm == nil and mapmod then mapmod = nil; collectgarbage() end
+    if mm == nil then drop_module("map") end
+    local cm = (view == "card") and card_module() or nil
+    if cm == nil then drop_module("card") end
+    if view == "card" and not cm then view = card_from end
     refresh_data()
     seen = M.changed()
 
     if dest == BCAST and not channel_exists(chan) and #channels > 0 then chan = channels[1].index end
     local p = (view == "gps" or view == "map") and pos or nil
     if view == "map" and mm then mm.prepare(p) end
+    if cm then cm.prepare(card_num) end
 
     G.clear(WHITE)
     G.set_font(G.system_font(2))
@@ -518,6 +602,7 @@ local function draw()
         end
     elseif view == "where" and st == "ready" then title = "WHERE"
     elseif view == "map" and st == "ready" then title = "MAP"
+    elseif view == "card" and st == "ready" and cm then title = clip(cm.title(), 26)
     else title = ((view == "gps") and "GPS " or "MESH") .. "  " .. st:upper() end
     bold(10, y, title)
 
@@ -539,6 +624,11 @@ local function draw()
         local u = #utf8_of(draft)
         if composing() and u > UTF8_MAX - 40 then right = (UTF8_MAX - u) .. " left"
         elseif view == "map" and p and mm then right = mm.ring()
+        elseif view == "card" and cm then right = cm.right()
+        elseif view == "chat" and dest ~= BCAST and far(node(dest), radio and radio.hop) then
+            right = "far: " .. node(dest).hops .. " hops"
+        elseif view == "chat" and dest ~= BCAST and node(dest) and (node(dest).key == false or node(dest).mqtt) then
+            right = (node(dest).key == false) and "no key yet" or "via internet"
         elseif view == "where" and all_nodes then
             local k = 0
             for _, n in ipairs(nodes) do if n.num ~= me_num then k = k + 1 end end
@@ -559,6 +649,7 @@ local function draw()
 
     if view == "gps" then if mm then mm.gps(p) end
     elseif view == "map" then if mm then mm.map(p) end
+    elseif view == "card" and st == "ready" then cm.draw()
     elseif st == "off" then
         line_text(LIST_Y, "Radio off.")
         line_text(LIST_Y + ROW, "ENTER turns it on (about 3 s).")
@@ -583,9 +674,10 @@ local function draw()
             or (all_nodes and "UP/DN zoom  LEFT heard 2h  SEARCH GPS" or "UP/DN zoom  RIGHT all nodes  SEARCH GPS")
     elseif st == "off" then f = "ENTER radio on   ESC back"
     elseif st ~= "ready" then f = "MENU radio off   ESC back"
+    elseif view == "card" then f = cm.footer()
     elseif view == "chat" then f = "ENTER send  SEARCH where  MENU options"
-    elseif all_nodes then f = "ENTER open  LEFT heard 2h  SEARCH chat"
-    else f = "ENTER open  RIGHT all nodes  SEARCH chat" end
+    elseif all_nodes then f = "ENTER open  F favourite  LEFT heard 2h"
+    else f = "ENTER open  F favourite  RIGHT all nodes" end
     footer(f)
     G.present()
 end
@@ -593,6 +685,17 @@ end
 -- ---------------------------------------------------------------------------
 -- menus
 -- ---------------------------------------------------------------------------
+-- favourite in our node's NodeDB: it is never evicted, so its key stays
+local function toggle_favorite(num)
+    if not M.favorite then notice("Update firmware"); return end
+    local n = node(num)
+    local on = not (n and n.favorite)
+    if M.favorite(num, on) then
+        notice(on and "Added to favourites" or "Removed from favourites")
+        data_seen = nil
+    else notice("Radio not ready") end
+end
+
 local function sleep_index() return orion.pref.get("sleep", 2) end
 
 local function apply_sleep()
@@ -600,55 +703,36 @@ local function apply_sleep()
     orion.sys.sleep_after(s * 1000)
 end
 
+-- the settings live in data/settings.lua: a menu used now and then is
+-- not worth its room next to the chat
 local function settings_menu()
-    local r = M.radio()
-    local s = SLEEP_S[sleep_index()]
-    local bt = (not r or r.bluetooth == nil) and "[?] Node Bluetooth" or (r.bluetooth and "[x] Node Bluetooth" or "[ ] Node Bluetooth")
-    local opts = {
-        (M.sound() and "[x]" or "[ ]") .. " Sound on message",
-        "Sleep after: " .. ((s == 0) and "never" or (s .. " s")),
-        bt,
-        "Hop limit: " .. ((r and r.known) and tostring(r.hop) or "?"),
-    }
-    local i = orion.ui.choose("Settings", opts)
-    if i == 1 then
-        M.sound(not M.sound())
-    elseif i == 2 then
-        local o = {}
-        for k, v in ipairs(SLEEP_S) do
-            o[k] = ((k == sleep_index()) and "[x] " or "[ ] ") .. ((v == 0) and "never" or (v .. " s"))
-        end
-        local k = orion.ui.choose("Sleep after no key for", o)
-        if k then orion.pref.set("sleep", k); apply_sleep() end
-    elseif i == 3 then
-        -- the node saves and reboots by itself (~10 s of "connecting")
-        if M.state() ~= "ready" then notice("Turn the radio on first")
-        elseif not r or r.bluetooth == nil then notice("Node settings not read yet")
-        elseif not M.set_bluetooth(not r.bluetooth) then notice("Could not send")
-        else notice(r.bluetooth and "Node BT off, restarting" or "Node BT on, restarting") end
-    elseif i == 4 then
-        if M.state() ~= "ready" then notice("Turn the radio on first")
-        elseif not r or not r.known then notice("Node settings not read yet")
-        else
-            local o = {}
-            for h = 1, 7 do o[h] = ((h == r.hop) and "[x] " or "[ ] ") .. h .. ((h == 3) and "  (default)" or "") end
-            local h = orion.ui.choose("Hop limit: times our packets repeat", o)
-            if h and h ~= r.hop then
-                notice(M.set_hop(h) and ("Hop limit " .. h .. " sent") or "Could not send")
-            end
-        end
-    end
+    local sm = get_module("settings", function() return {
+        M = M, notice = notice, SLEEP_S = SLEEP_S, sleep_index = sleep_index, apply_sleep = apply_sleep,
+    } end)
+    if sm then sm() end
+    drop_module("settings")
     dirty = true
 end
 
 local function main_menu()
     local opts = { (M.state() == "off") and "Turn radio on" or "Turn radio off", "Map & GPS", "Settings..." }
-    if dest ~= BCAST then opts[4] = "Back to the channel" end
+    local n = (dest ~= BCAST) and node(dest) or nil
+    if dest ~= BCAST then
+        opts[4] = "Back to the channel"
+        if M.favorite then
+            opts[5] = (n and n.favorite) and "Remove from favourites" or "Add to favourites"
+            opts[6] = "Exchange keys with it"
+            opts[7] = "Node card and route"
+        end
+    end
     local i = orion.ui.choose("Mesh", opts)
     if i == 1 then radio_toggle()
     elseif i == 2 then view = "map"
     elseif i == 3 then settings_menu()
-    elseif i == 4 then dest = BCAST end
+    elseif i == 4 then dest = BCAST
+    elseif i == 5 then toggle_favorite(dest)
+    elseif i == 6 then notice(M.request_info(dest) and "Keys asked, wait" or "Radio not ready")
+    elseif i == 7 then open_card(dest, "chat") end
     dirty = true
 end
 
@@ -672,21 +756,35 @@ local function key_where(ev)
     if k == K.SEARCH then view = "chat"; return end
     if k == K.RIGHT or k == K.LEFT then all_nodes = (k == K.RIGHT); return end
     local si = sel_index()
+    if ev.ch == "f" or ev.ch == "F" then
+        if entries[si] and entry_kind(si) ~= "chan" then toggle_favorite(entries[si]) end
+        return
+    end
     if k == K.ENTER then
-        local e = entries[si]
-        if not e then return end
-        if e.kind == "chan" then dest, chan = BCAST, e.chan else dest = e.num end
+        local v, kind = entries[si], entry_kind(si)
+        if not v then return end
+        if kind == "node" then open_card(v, "where"); return end
+        if kind == "chan" then dest, chan = BCAST, v else dest = v end
         view, scroll = "chat", 0
         return
     end
-    if k == K.UP and si > 1 then sel_key = entry_key(entries[si - 1])
-    elseif k == K.DOWN and si < #entries then sel_key = entry_key(entries[si + 1]) end
+    if k == K.UP and si > 1 then sel_key = entry_key(si - 1)
+    elseif k == K.DOWN and si < #entries then sel_key = entry_key(si + 1) end
+end
+
+local function key_card(ev)
+    if mods.card and mods.card.key(ev) then return end
+    local c = ev.ch and ev.ch:lower()
+    if ev.key == K.ENTER then dest, view, scroll = card_num, "chat", 0
+    elseif c == "f" then toggle_favorite(card_num)
+    elseif ev.key == K.SEARCH then view = "where" end
 end
 
 local function on_key(ev)
     notice_txt = nil
     dirty = true
     if ev.key == K.ESC then
+        if view == "card" then view = card_from; return end
         if view ~= "chat" then view = "chat"; return end
         orion.sys.exit()           -- the draft is lost, the radio stays as it is
         return
@@ -698,6 +796,7 @@ local function on_key(ev)
     end
     if view == "chat" then key_chat(ev)
     elseif view == "where" then key_where(ev)
+    elseif view == "card" then key_card(ev)
     elseif view == "gps" then if ev.key == K.SEARCH then view = "map" end
     elseif map_module() then map_module().key(ev) end
 end
@@ -765,5 +864,7 @@ function update()
     if view == "gps" or view == "map" then pos = M.position() end
     if view == "gps" and now - t_tick >= 1000 then t_tick = now; dirty = true end
     if view == "map" and now - t_tick >= 30000 then t_tick = now; dirty = true end
+    if view == "card" and now - t_tick >= 1000 then t_tick = now; dirty = true end
+    if view == "card" then pos = M.position() end
     if dirty then dirty = false; draw() end
 end

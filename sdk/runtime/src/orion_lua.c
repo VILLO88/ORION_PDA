@@ -33,8 +33,8 @@
 #endif
 #define ARENA_PSRAM_BYTE  (512U * 1024U)
 #define PSRAM_BASE        0x90000000U
-/* offset 0, the base of the chip */
-#define PSRAM_ARENA_OFF   0U
+/* at 4 MB: orion_mem hands out the PSRAM from its base (12/12/2026 test) */
+#define PSRAM_ARENA_OFF   (4U * 1024U * 1024U)
 
 #if UINTPTR_MAX > 0xFFFFFFFFu
 /* ORION_LUA_KB (emulator only) raises the arena for apps made mostly of
@@ -166,6 +166,20 @@ static void *lua_alloc(void *ud, void *ptr, size_t osize, size_t nsize)
 /* ==========================================================================
  *  The state
  * ========================================================================== */
+/* An error outside any protected call (opening the libraries) would end in
+   abort(), which on the board is a silent loop until the watchdog: say it
+   first. Found on 12/12/2026 trying the heap in PSRAM. */
+static int panico(lua_State *Lp)
+{
+    const char *m = lua_tostring(Lp, -1);
+
+    usb_cdc_printf("lua: PANIC: %s (arena %lu KB, %lu in use)\r\n",
+                   (m != NULL) ? m : "?", (unsigned long)(arena_byte / 1024U),
+                   (unsigned long)in_uso);
+    for (uint32_t i = 0U; i < 200U; i++) { usb_cdc_task(); HAL_Delay(1); }
+    return 0;
+}
+
 static lua_State        *L    = NULL;
 static orion_lua_arena_t dove_ora = ORION_LUA_SRAM;
 
@@ -312,6 +326,7 @@ bool orion_lua_apri(orion_lua_arena_t dove)
             return false;
         }
 
+        lua_atpanic(L, panico);
         t0 = HAL_GetTick();
         luaL_openlibs(L);
         t_libs = HAL_GetTick() - t0;

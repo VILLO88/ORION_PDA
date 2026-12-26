@@ -450,6 +450,18 @@ function orion.mesh.lost() end
 function orion.mesh.position() end
 --- Leave the radio on when the app closes.
 function orion.mesh.keep_on() end
+--- Exchange user info (and public keys) with a node. API 0.11.0.
+---@return boolean
+function orion.mesh.request_info(to) end
+--- Make a node a favourite in our node, which never evicts it. API 0.11.0.
+---@return boolean
+function orion.mesh.favorite(to, on) end
+--- Ask a node for the route both ways; one every 30 s. API 0.12.0.
+---@return boolean ok, string|nil why
+function orion.mesh.traceroute(to) end
+--- The last traceroute, or nil. API 0.12.0.
+---@return table|nil {to, state, age, error?, towards, back?}
+function orion.mesh.trace() end
 --- The history, oldest first; with to and channel only one conversation.
 --- API 0.8.0.
 ---@return table[]
@@ -533,6 +545,9 @@ function orion.music.toggle() end
 function orion.music.stop() end
 function orion.music.next() end
 function orion.music.prev() end
+--- Jump inside the playing track (FLAC only for now). API 0.9.0.
+---@return boolean
+function orion.music.seek(ms) end
 ---@return table {state, index, count, path, pos, len}
 function orion.music.info() end
 ---@return string|nil

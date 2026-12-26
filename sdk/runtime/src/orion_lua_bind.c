@@ -1915,6 +1915,24 @@ static void mesh_nodo(lua_State *L, const orion_mesh_node_t *n, bool pos, bool l
     if (n->battery >= 0) { lua_pushinteger(L, n->battery);    lua_setfield(L, -2, "battery"); }
     if (o->version < 0x000800u) return;
     if (n->heard_s >= 0) { lua_pushinteger(L, n->heard_s);    lua_setfield(L, -2, "heard"); }
+    if (o->version >= 0x000B00u)
+    {
+        lua_pushboolean(L, n->key);      lua_setfield(L, -2, "key");
+        lua_pushboolean(L, n->favorite); lua_setfield(L, -2, "favorite");
+        if (n->mqtt)  { lua_pushboolean(L, 1); lua_setfield(L, -2, "mqtt"); }
+        if (n->no_dm) { lua_pushboolean(L, 1); lua_setfield(L, -2, "no_dm"); }
+    }
+    /* The node card (0.12.0): only with the position, i.e. node(num), never
+       in the list of all nodes. */
+    if (pos && (o->version >= 0x000C00u))
+    {
+        if (n->hw_model >= 0)     { lua_pushinteger(L, n->hw_model);     lua_setfield(L, -2, "hw_model"); }
+        if (n->role >= 0)         { lua_pushinteger(L, n->role);         lua_setfield(L, -2, "role"); }
+        if (n->voltage_mv > 0)    { lua_pushinteger(L, n->voltage_mv);   lua_setfield(L, -2, "voltage_mv"); }
+        if (n->ch_util_x10 >= 0)  { lua_pushnumber(L, n->ch_util_x10 / 10.0);  lua_setfield(L, -2, "ch_util"); }
+        if (n->air_util_x10 >= 0) { lua_pushnumber(L, n->air_util_x10 / 10.0); lua_setfield(L, -2, "air_util"); }
+        if (n->uptime_s >= 0)     { lua_pushinteger(L, n->uptime_s);     lua_setfield(L, -2, "uptime"); }
+    }
     /* Positions only when asked, and as integers only: 80 nodes are most
        of a 128 KB heap, and only the map needs where they are. */
     if (pos && n->pos_ok)
@@ -1924,6 +1942,25 @@ static void mesh_nodo(lua_State *L, const orion_mesh_node_t *n, bool pos, bool l
         if (n->pos_age_s >= 0) { lua_pushinteger(L, n->pos_age_s); lua_setfield(L, -2, "pos_age"); }
         lua_pushinteger(L, n->pos_err_m); lua_setfield(L, -2, "pos_err");
     }
+}
+
+/* nodes(false, "list") (API 0.11.0): what a list of destinations shows, and
+   no more. 79 full nodes took the Mesh app's "all nodes" view over the
+   128 KB on the board (26/12/2026): a full node is 16 hash slots, this one
+   at most 8. `key` only when false, `favorite`, `mqtt` and `no_dm` only when
+   true: absent reads as the common case. */
+static void mesh_nodo_lista(lua_State *L, const orion_mesh_node_t *n)
+{
+    lua_pushinteger(L, (lua_Integer)(int32_t)n->num); lua_setfield(L, -2, "num");
+    lua_pushstring(L, n->short_name);                 lua_setfield(L, -2, "short_name");
+    lua_pushstring(L, n->long_name);                  lua_setfield(L, -2, "long_name");
+    if (n->heard_s >= 0) { lua_pushinteger(L, n->heard_s); lua_setfield(L, -2, "heard"); }
+    if (n->hops >= 0)    { lua_pushinteger(L, n->hops);    lua_setfield(L, -2, "hops"); }
+    if (n->snr_ok && (n->hops == 0)) { lua_pushnumber(L, n->snr); lua_setfield(L, -2, "snr"); }
+    if (!n->key)    { lua_pushboolean(L, 0); lua_setfield(L, -2, "key"); }
+    if (n->favorite){ lua_pushboolean(L, 1); lua_setfield(L, -2, "favorite"); }
+    if (n->mqtt)    { lua_pushboolean(L, 1); lua_setfield(L, -2, "mqtt"); }
+    if (n->no_dm)   { lua_pushboolean(L, 1); lua_setfield(L, -2, "no_dm"); }
 }
 
 static int l_me_present(lua_State *L) { lua_pushboolean(L, o->mesh->present()); return 1; }
@@ -1962,6 +1999,8 @@ static int l_me_nodes(lua_State *L)
     int               k = 0;
     const bool        pos = lua_toboolean(L, 1);
     const bool        leggero = pos && lua_toboolean(L, 2);
+    const bool        lista = !pos && (o->version >= 0x000B00u) && (lua_type(L, 2) == LUA_TSTRING) &&
+                              (strcmp(lua_tostring(L, 2), "list") == 0);
 
     lua_createtable(L, pos ? 0 : tot, 0);
     for (int i = 0; i < tot; i++)
@@ -1969,6 +2008,13 @@ static int l_me_nodes(lua_State *L)
         if (!o->mesh->node(i, &n)) continue;
         /* nodes(true): the map, which needs only those with a position */
         if (pos && !n.pos_ok) continue;
+        if (lista)
+        {
+            lua_createtable(L, 0, 7);
+            mesh_nodo_lista(L, &n);
+            lua_rawseti(L, -2, ++k);
+            continue;
+        }
         lua_createtable(L, 0, leggero ? 7 : 14);
         mesh_nodo(L, &n, pos, leggero);
         lua_rawseti(L, -2, ++k);
@@ -2302,6 +2348,80 @@ static int l_me_sound(lua_State *L)
     return 1;
 }
 
+static int l_me_request_info(lua_State *L)
+{
+    lua_pushboolean(L, o->mesh->request_info(mesh_dest(L, 1)));
+    return 1;
+}
+
+static int l_me_favorite(lua_State *L)
+{
+    const uint32_t num = mesh_dest(L, 1);
+    lua_pushboolean(L, o->mesh->favorite(num, lua_isnoneornil(L, 2) || lua_toboolean(L, 2)));
+    return 1;
+}
+
+static int l_me_traceroute(lua_State *L)
+{
+    static const char *const perche[] = { NULL, "not ready", "too soon", "error" };
+    const int rc = o->mesh->traceroute(mesh_dest(L, 1));
+    lua_pushboolean(L, rc == 0);
+    if (rc == 0) return 1;
+    lua_pushstring(L, perche[(rc > 0 && rc < 4) ? rc : 3]);
+    return 2;
+}
+
+/* One way of a traceroute: {{num=, snr=}, ...}, the relays then the end
+   (`to` going, us coming back), snr absent when unknown. */
+static void trace_via(lua_State *L, const uint32_t *nodi, int n, const int8_t *snr, int ns, uint32_t fine)
+{
+    lua_createtable(L, n + 1, 0);
+    for (int i = 0; i <= n; i++)
+    {
+        lua_createtable(L, 0, 2);
+        lua_pushinteger(L, (lua_Integer)(int32_t)((i < n) ? nodi[i] : fine)); lua_setfield(L, -2, "num");
+        if ((i < ns) && (snr[i] != -128)) { lua_pushnumber(L, snr[i] / 4.0); lua_setfield(L, -2, "snr"); }
+        lua_rawseti(L, -2, i + 1);
+    }
+}
+
+static int l_me_trace(lua_State *L)
+{
+    static const char *const stati[] = { "none", "waiting", "done", "failed" };
+    orion_mesh_trace_t t;
+    orion_mesh_node_t  io;
+
+    if (!o->mesh->trace(&t)) { lua_pushnil(L); return 1; }
+    const uint32_t me = o->mesh->me(&io) ? io.num : 0u;
+    lua_createtable(L, 0, 6);
+    lua_pushinteger(L, (lua_Integer)(int32_t)t.to); lua_setfield(L, -2, "to");
+    lua_pushstring(L, stati[(t.state >= 0 && t.state < 4) ? t.state : 0]); lua_setfield(L, -2, "state");
+    lua_pushinteger(L, t.age_s); lua_setfield(L, -2, "age");
+    if (t.state == 3) { lua_pushinteger(L, t.error); lua_setfield(L, -2, "error"); }
+    if (t.state == 2)
+    {
+        trace_via(L, t.towards, t.n_towards, t.snr_towards, t.n_snr_towards, t.to);
+        lua_setfield(L, -2, "towards");
+        /* a firmware before 2.5 at the other end sends no way back */
+        if ((t.n_back > 0) || (t.n_snr_back > 0))
+        {
+            trace_via(L, t.back, t.n_back, t.snr_back, t.n_snr_back, me);
+            lua_setfield(L, -2, "back");
+        }
+    }
+    return 1;
+}
+
+static const luaL_Reg MESH12[] = {
+    {"traceroute", l_me_traceroute}, {"trace", l_me_trace},
+    {NULL, NULL}
+};
+
+static const luaL_Reg MESH11[] = {
+    {"request_info", l_me_request_info}, {"favorite", l_me_favorite},
+    {NULL, NULL}
+};
+
 static const luaL_Reg MESH8[] = {
     {"off", l_me_off}, {"changed", l_me_changed}, {"messages", l_me_messages}, {"conversations", l_me_conversations}, {"node", l_me_node}, {"heard", l_me_heard},
     {"unread", l_me_unread}, {"mark_read", l_me_mark_read}, {"radio", l_me_radio},
@@ -2487,6 +2607,18 @@ void orion_lua_bind(lua_State *L, const orion_api_t *api)
     {
         lua_getfield(L, -1, "mesh");
         luaL_setfuncs(L, MESH8, 0);
+        lua_pop(L, 1);
+    }
+    if ((api->version >= 0x000B00u) && (api->mesh != NULL) && (api->mesh->request_info != NULL))
+    {
+        lua_getfield(L, -1, "mesh");
+        luaL_setfuncs(L, MESH11, 0);
+        lua_pop(L, 1);
+    }
+    if ((api->version >= 0x000C00u) && (api->mesh != NULL) && (api->mesh->traceroute != NULL))
+    {
+        lua_getfield(L, -1, "mesh");
+        luaL_setfuncs(L, MESH12, 0);
         lua_pop(L, 1);
     }
     if ((api->version >= 0x000400u) && (api->looper != NULL)) tabella(L, "looper", LOOPER);

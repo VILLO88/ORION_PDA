@@ -1,11 +1,14 @@
 -- metronome.lua: a pyramid metronome.
 -- category: music
+-- version: 1.0.0
 -- name: Metronome
 -- description: Pyramid metronome
 --
 -- Keys: UP/DOWN change the tempo by 1, RIGHT/LEFT by 10, ENTER starts and
--- stops, ESC quits. The click needs the sound library in /sounds on the card;
--- without it the metronome still runs, silently.
+-- stops, ESC quits. The clicks are data/accent.wav and data/beat.wav, loud
+-- and 40 ms long so the small speaker carries them: the library's select.wav
+-- (25 ms at -16 dBFS, the weak beats at -23) was almost silent there. Without
+-- them it falls back to select.wav, and without that it runs silently.
 --
 -- The screen is split in three vertical panels: tempo on the left, the
 -- pendulum in the middle, the beats on the right. Vertical, because the panel
@@ -24,7 +27,8 @@ local bars    = 0
 local next_ms = 0            -- when the next beat falls
 local side    = 1            -- which way the pendulum is swinging
 
-local click_sound = nil
+local click_sound = nil          -- the weak beats
+local accent_sound = nil         -- beat one
 
 -- The strip goes from the pivot to the tip, so its width is the swing of the
 -- tip: about 90 columns, ~12 ms of transfer in a 16 ms frame.
@@ -229,7 +233,12 @@ function init()
     bpm = orion.pref.get("bpm", 100)
     if bpm < 30 or bpm > 300 then bpm = 100 end
 
-    click_sound = orion.audio.sfx_load("shared/sounds/select.wav")
+    accent_sound = orion.audio.sfx_load("data/accent.wav")
+    click_sound  = orion.audio.sfx_load("data/beat.wav")
+    if not accent_sound or not click_sound then
+        accent_sound = orion.audio.sfx_load("shared/sounds/select.wav")
+        click_sound  = accent_sound
+    end
 
     ang = 0
     full = true
@@ -237,7 +246,11 @@ end
 
 local function click()
     if not click_sound then return end
-    orion.audio.sfx_play(click_sound, beat == 1 and 255 or 110)   -- accent on one
+    if accent_sound ~= click_sound then
+        orion.audio.sfx_play(beat == 1 and accent_sound or click_sound, 255)
+    else
+        orion.audio.sfx_play(click_sound, beat == 1 and 255 or 110)   -- accent on one
+    end
 end
 
 local function change(d)
