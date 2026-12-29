@@ -280,6 +280,20 @@ function orion.audio.sfx_load(path) end
 function orion.audio.sfx_play(id, vol) end
 function orion.audio.sfx_free(id) end
 function orion.audio.sfx_stop() end
+--- A sound from the app's own samples: signed 16-bit numbers in a table, or
+--- packed in a string. `options`: `rate` 1000..48000, `bits` 8 or 16, `loop`.
+---@return integer|nil id, string|nil why
+function orion.audio.wave_new(samples, options) end
+--- Plays it as a note, eight at once. `note`: `freq` (Hz, the wave being one
+--- cycle) or `pitch` (1 = as made), `volume` 0..255, `attack` in ms.
+---@return integer|nil voice, string|nil why
+function orion.audio.wave_play(id, note) end
+--- Changes `freq`, `pitch` or `volume` while it sounds. False if it is over.
+---@return boolean
+function orion.audio.wave_set(voice, note) end
+--- Lets the note go, fading in `release` ms (5). No arguments: all the notes.
+function orion.audio.wave_stop(voice, release) end
+function orion.audio.wave_free(id) end
 
 -- ========================================================================
 --  math: what the chip does in hardware
@@ -527,6 +541,23 @@ function orion.video.available() end
 function orion.video.play(path) end
 ---@return table {frames, ms, skipped, gaps}
 function orion.video.stats() end
+
+-- ========================================================================
+--  gb: the firmware's emulator for .gb games (API 0.14.0)
+-- ========================================================================
+---@class orion.gb
+orion.gb = {}
+--- false in the emulator.
+---@return boolean
+function orion.gb.available() end
+--- Plays a .gb file; BLOCKS until ESC. `resume`: from where it was left.
+---@return boolean|nil ok, string? why
+function orion.gb.play(path, resume) end
+--- The picture: 0 = 2x with buttons, 1 = whole height, 2 = wide. No argument: reads it.
+---@return integer
+function orion.gb.size(n) end
+---@return table {frames, ms, shown, cpu, gaps}
+function orion.gb.stats() end
 
 -- ========================================================================
 --  music: the system's music queue, which outlives the app (API 0.6.0)

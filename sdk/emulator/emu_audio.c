@@ -32,6 +32,7 @@
 #include "orion_fs.h"
 #include "orion_looper.h"
 #include "orion_music.h"
+#include "orion_wave.h"
 #include <SDL.h>
 #include <math.h>
 #include <stdio.h>
@@ -83,6 +84,7 @@ static void callback(void *ud, Uint8 *flusso, int byte)
     {
         memset(loop_mix, 0, n * 4u);
         orion_looper_mix(loop_mix, (uint32_t)n);
+        orion_wave_mix(loop_mix, (uint32_t)n);
     }
     for (i = 0; i < n; i++)
     {
@@ -399,6 +401,11 @@ static void au_sfx_stop(void)
     SDL_UnlockAudioDevice(dev);
 }
 
+/* the waves (orion_wave.c, the device's own mixer) run in the callback */
+bool orion_wave_hw_start(void)  { return apri(); }
+void orion_wave_hw_lock(void)   { if (dev != 0) SDL_LockAudioDevice(dev); }
+void orion_wave_hw_unlock(void) { if (dev != 0) SDL_UnlockAudioDevice(dev); }
+
 const orion_audio_t ORION_AUDIO = {
     .play_file = au_play, .stop = au_stop, .is_playing = au_playing,
     .set_volume = au_volume, .generate = NULL,
@@ -406,6 +413,8 @@ const orion_audio_t ORION_AUDIO = {
     .seek_ms = au_seek, .is_bluetooth = au_bluetooth,
     .sfx_load = au_sfx_load, .sfx_free = au_sfx_free,
     .sfx_play = au_sfx_play, .sfx_stop = au_sfx_stop,
+    .wave_new = orion_wave_new, .wave_free = orion_wave_free, .wave_play = orion_wave_play,
+    .wave_set = orion_wave_set, .wave_stop = orion_wave_stop,
 };
 
 static orion_result_t mi_rec(const char *p, orion_mic_src_t s) { (void)p; (void)s; return ORION_ERR_NOT_FOUND; }
@@ -527,6 +536,7 @@ bool looper_hw_start(orion_mic_src_t src)
     cap_looper = true;
     return true;
 }
+void looper_hw_short(bool on) { (void)on; }
 void looper_hw_stop(void)  { cap_looper = false; cap_chiudi(); }
 int  looper_hw_output(void) { return 0; }      /* the PC's speakers count as headphones */
 /* the mixer runs in the output callback, under the output device's lock */

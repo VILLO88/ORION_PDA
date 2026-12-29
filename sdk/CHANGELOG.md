@@ -4,6 +4,14 @@ Le correzioni che prima stavano in mezzo alle pagine ("fino al 16 settembre non
 era vero…") sono qui. Le pagine descrivono come funziona adesso; per sapere se un
 comportamento dipende dalla versione del firmware, guarda questo elenco.
 
+## 29 dicembre 2026 · onde e giochi .gb (API 0.13.0 e 0.14.0, firmware V3 0.38)
+
+- **API 0.13.0.** Dai a `orion.audio.wave_new` una tabella di numeri e diventa
+  un suono; `wave_play` lo suona come una nota, fino a otto insieme. L'ha
+  chiesto un beta tester per scrivere un synth.
+- **API 0.14.0.** `orion.gb.play` fa girare i giochi `.gb`, con suono e
+  salvataggi. L'ha scritto JB Kopecky. I giochi li metti tu.
+
 ## 26 dicembre 2026 · chiavi, preferiti, scheda del nodo e traceroute (API 0.11.0 e 0.12.0, firmware V3 0.37)
 
 I messaggi diretti a nodi lontani 2-3 hop che «fallivano subito» erano il

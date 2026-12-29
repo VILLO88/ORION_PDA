@@ -43,6 +43,8 @@ void orion_looper_reset(void);
 /** Starts the microphone at 48 kHz into orion_looper_input() and makes sure
  *  the audio output runs and calls orion_looper_mix(). */
 bool looper_hw_start(orion_mic_src_t src);
+/** Before looper_hw_start(): output blocks of 5 ms instead of 21. */
+void looper_hw_short(bool on);
 void looper_hw_stop(void);
 /** Where the sound goes: 0 headphones, 1 speaker, 2 Bluetooth. */
 int  looper_hw_output(void);

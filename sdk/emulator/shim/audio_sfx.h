@@ -7,6 +7,7 @@
 #ifndef AUDIO_SFX_H
 #define AUDIO_SFX_H
 
-static inline void audio_sfx_reset(void) { }
+void orion_wave_reset(void);        /* the waves live in the memory of the app */
+static inline void audio_sfx_reset(void) { orion_wave_reset(); }
 
 #endif /* AUDIO_SFX_H */

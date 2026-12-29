@@ -850,6 +850,7 @@ extern const orion_audio_t ORION_AUDIO; /* orion_audio.c */
 extern const orion_mic_t   ORION_MIC;   /* orion_audio.c */
 extern const orion_music_t ORION_MUSIC; /* orion_music.c */
 extern const orion_gps_t   ORION_GPS;
+extern const orion_gb_t ORION_GB;       /* firmware orion_gb.c, emulator emu_gb.c */
 extern const orion_video_t ORION_VIDEO; /* firmware orion_video.c, emulator emu_video.c */   /* the platform: firmware orion_gps.c, emulator emu_gps.c */
 extern const orion_fs_t   ORION_FS;    /* orion_fs.c   */
 extern const orion_pref_t ORION_PREF;  /* orion_pref.c */
@@ -882,6 +883,7 @@ static const orion_api_t API = {
   .music   = &ORION_MUSIC,
   .gps     = &ORION_GPS,
   .video   = &ORION_VIDEO,
+  .gb      = &ORION_GB,
 };
 
 const orion_api_t *orion_api(void) { return &API; }

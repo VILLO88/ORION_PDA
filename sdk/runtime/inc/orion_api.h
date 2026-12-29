@@ -20,7 +20,7 @@
 #include <stdbool.h>
 #include <stddef.h>
 
-#define ORION_API_VERSION   0x000C00u    /* 0.12.0 mesh node card, traceroute; 0.11.0 mesh keys, favourites, request_info; 0.10.0 mesh.messages(..., last); 0.9.0 FLAC, music seek; 0.8.0 mesh history and node settings; 0.7.0 gps, video; 0.6.0 music queue, recorder info; 0.5.0 sleep_after, status bar, bitmap; 0.4.0 alarms, looper; 0.3.0 mesh; 0.2.0 gpio, i2c and ble */
+#define ORION_API_VERSION   0x000E00u    /* 0.14.0 gb; 0.13.0 audio.wave_*; 0.12.0 mesh node card, traceroute; 0.11.0 mesh keys, favourites, request_info; 0.10.0 mesh.messages(..., last); 0.9.0 FLAC, music seek; 0.8.0 mesh history and node settings; 0.7.0 gps, video; 0.6.0 music queue, recorder info; 0.5.0 sleep_after, status bar, bitmap; 0.4.0 alarms, looper; 0.3.0 mesh; 0.2.0 gpio, i2c and ble */
 
 #define ORION_SCREEN_W     536
 #define ORION_SCREEN_H     336
@@ -234,6 +234,18 @@ typedef struct {
  * The audio chain has one owner at a time. If it is busy the functions
  * return ORION_ERR_BUSY: tell the user.
  */
+/* Waves made of the app's own samples, played as notes (since 0.13.0). */
+#define ORION_WAVE_MAX     16        /* waves at once                         */
+#define ORION_WAVE_VOICES   8        /* notes at once                         */
+#define ORION_WAVE_FRAMES  240000    /* the longest wave: 5 s at 48 kHz       */
+typedef struct {
+    float freq;          /* Hz, the wave being one cycle; 0 = use `pitch`     */
+    float pitch;         /* times its own rate, 1 = as made                   */
+    int   volume;        /* 0..255; wave_set: -1 = as it is                   */
+    int   attack_ms;     /* wave_play: from silence to the volume             */
+    int   release_ms;    /* wave_set: to silence in this time and stop, -1 = no */
+} orion_wave_note_t;
+
 typedef struct {
     orion_result_t (*play_file)(const char *path);   /* WAV or MP3, up to 48 kHz */
     orion_result_t (*stop)(void);
@@ -278,6 +290,20 @@ typedef struct {
 
     /* MP3 decoding and the codec belong to the firmware. The codec runs at
        48 kHz: lower rates are resampled, higher ones refused. */
+
+    /* ---- waves (since 0.13.0) ---- */
+    /** A wave of `frames` mono samples at 1000..48000 Hz, to be written at
+     *  `*pcm` before playing it. `loop`: it goes round until it is stopped.
+     *  Returns its id, or -1. */
+    int  (*wave_new)(int frames, int rate_hz, bool loop, int16_t **pcm);
+    void (*wave_free)(int id);
+    /** Starts a note; returns its handle, or 0. With eight sounding, one
+     *  already let go is replaced, or the oldest. */
+    int  (*wave_play)(int id, const orion_wave_note_t *note);
+    /** Changes a note that is sounding. False if it is over. */
+    bool (*wave_set)(int voice, const orion_wave_note_t *note);
+    /** Stops a note in 5 ms; 0 = all of them. */
+    void (*wave_stop)(int voice);
 } orion_audio_t;
 
 /* ==========================================================================
@@ -1026,6 +1052,26 @@ typedef struct {
 } orion_video_t;
 
 /* ==========================================================================
+ *  .gb games (since 0.14.0): the firmware's emulator, by JB Kopecky.
+ *  BLOCKING, like video: play() returns when the user leaves with ESC or
+ *  MENU, and the app must present() again. It also returns by itself when
+ *  the power button is held or an alarm is due. The saves go next to the
+ *  game: .sav (the cartridge's own) and .sta (the instant it was left at,
+ *  which `resume` goes back to).
+ * ========================================================================== */
+typedef struct {
+    bool        (*available)(void);
+    int         (*play)(const char *path, bool resume);  /* 0 left, <0 error  */
+    const char *(*error)(void);               /* why the last play failed     */
+    /* of the last play: game frames, time, pictures shown, CPU %, times the sound ran dry */
+    void        (*stats)(int *frames, int *ms, int *shown, int *cpu, int *gaps);
+    /** The picture: 0 = 2x with the buttons drawn at the sides, 1 = the whole
+     *  height (default), 2 = that height stretched to 480 across. The user
+     *  changes it with S in a game. Sets it (-1 = no) and returns it. */
+    int         (*size)(int n);
+} orion_gb_t;
+
+/* ==========================================================================
  *  The vtable
  * ========================================================================== */
 typedef struct {
@@ -1056,6 +1102,8 @@ typedef struct {
     /* since 0.7.0 */
     const orion_gps_t    *gps;
     const orion_video_t  *video;
+    /* since 0.14.0 */
+    const orion_gb_t     *gb;
 } orion_api_t;
 
 /* ==========================================================================

@@ -541,6 +541,107 @@ static int l_au_sfx_free(lua_State *L)
 
 static int l_au_sfx_stop(lua_State *L) { (void)L; o->audio->sfx_stop(); return 0; }
 
+/* wave_new(samples [, { rate =, loop =, bits = }]): samples is a table of
+   signed numbers, or a string of them packed (little endian). */
+static int l_au_wave_new(lua_State *L)
+{
+    const bool  str = (lua_type(L, 1) == LUA_TSTRING);
+    int         rate = 48000, bits = 16, n, id;
+    bool        loop = false;
+    size_t      len = 0U;
+    const char *s = NULL;
+    int16_t    *pcm = NULL;
+
+    if (!str) luaL_checktype(L, 1, LUA_TTABLE);
+    if (!lua_isnoneornil(L, 2))
+    {
+        luaL_checktype(L, 2, LUA_TTABLE);
+        lua_getfield(L, 2, "rate"); rate = (int)luaL_optnumber(L, -1, 48000); lua_pop(L, 1);
+        lua_getfield(L, 2, "bits"); bits = (int)luaL_optnumber(L, -1, 16);    lua_pop(L, 1);
+        lua_getfield(L, 2, "loop"); loop = lua_toboolean(L, -1);              lua_pop(L, 1);
+    }
+    luaL_argcheck(L, (rate >= 1000) && (rate <= 48000), 2, "rate 1000..48000");
+    luaL_argcheck(L, (bits == 8) || (bits == 16), 2, "bits 8 or 16");
+    if (str) { s = lua_tolstring(L, 1, &len); n = (int)(len / (size_t)(bits / 8)); }
+    else n = (int)luaL_len(L, 1);
+    luaL_argcheck(L, (n >= 2) && (n <= ORION_WAVE_FRAMES), 1, "2..240000 samples");
+    /* the numbers are checked first: an error below would keep the slot */
+    if (!str)
+        for (int i = 1; i <= n; i++)
+        {
+            if (lua_rawgeti(L, 1, i) != LUA_TNUMBER) return luaL_error(L, "sample %d is not a number", i);
+            lua_pop(L, 1);
+        }
+
+    id = o->audio->wave_new(n, rate, loop, &pcm);
+    if (id < 0)
+    {
+        lua_pushnil(L);
+        lua_pushstring(L, "no room: 16 waves at most, or out of memory");
+        return 2;
+    }
+    for (int i = 0; i < n; i++)
+    {
+        const int top = (bits == 8) ? 127 : 32767;
+        float     v;
+
+        if (str && (bits == 8)) v = (float)(int8_t)s[i];
+        else if (str) v = (float)(int16_t)((uint8_t)s[i * 2] | ((uint16_t)(uint8_t)s[i * 2 + 1] << 8));
+        else { lua_rawgeti(L, 1, i + 1); v = (float)lua_tonumber(L, -1); lua_pop(L, 1); }
+        if (!(v > (float)(-top - 1))) v = (float)(-top - 1);      /* NaN too */
+        if (v > (float)top) v = (float)top;
+        pcm[i] = (int16_t)((int)v * ((bits == 8) ? 256 : 1));
+    }
+    lua_pushinteger(L, id);
+    return 1;
+}
+
+/* { freq =, pitch =, volume =, attack = } at `i`; a missing field keeps `n` */
+static void au_note(lua_State *L, int i, orion_wave_note_t *n)
+{
+    if (lua_isnoneornil(L, i)) return;
+    luaL_checktype(L, i, LUA_TTABLE);
+    lua_getfield(L, i, "freq");   n->freq = (float)luaL_optnumber(L, -1, 0.0);
+    lua_getfield(L, i, "pitch");  n->pitch = (float)luaL_optnumber(L, -1, n->pitch);
+    lua_getfield(L, i, "volume"); n->volume = (int)luaL_optnumber(L, -1, n->volume);
+    lua_getfield(L, i, "attack"); n->attack_ms = (int)luaL_optnumber(L, -1, n->attack_ms);
+    lua_pop(L, 4);
+}
+
+static int l_au_wave_play(lua_State *L)          /* wave_play(id [, note]) -> voice */
+{
+    orion_wave_note_t n = { 0.0f, 1.0f, 128, 2, -1 };
+    int v;
+    au_note(L, 2, &n);
+    if (n.volume < 0) n.volume = 0;
+    v = o->audio->wave_play((int)luaL_checkinteger(L, 1), &n);
+    if (v > 0) { lua_pushinteger(L, v); return 1; }
+    lua_pushnil(L);
+    lua_pushstring(L, "no such wave, or the audio is busy");
+    return 2;
+}
+
+static int l_au_wave_set(lua_State *L)           /* wave_set(voice, note) -> bool */
+{
+    orion_wave_note_t n = { 0.0f, 0.0f, -1, 0, -1 };
+    luaL_checktype(L, 2, LUA_TTABLE);
+    au_note(L, 2, &n);
+    lua_pushboolean(L, o->audio->wave_set((int)luaL_checkinteger(L, 1), &n));
+    return 1;
+}
+
+static int l_au_wave_stop(lua_State *L)          /* wave_stop([voice [, release_ms]]) */
+{
+    orion_wave_note_t n = { 0.0f, 0.0f, -1, 0, 5 };
+    if (lua_isnoneornil(L, 1)) { o->audio->wave_stop(0); return 0; }
+    n.release_ms = (int)luaL_optnumber(L, 2, 5);
+    if (n.release_ms < 0) n.release_ms = 0;
+    (void)o->audio->wave_set((int)luaL_checkinteger(L, 1), &n);
+    return 0;
+}
+
+static int l_au_wave_free(lua_State *L) { o->audio->wave_free((int)luaL_checkinteger(L, 1)); return 0; }
+
 static int l_mi_rec(lua_State *L)
 {
     const char *path = luaL_checkstring(L, 1);
@@ -1060,6 +1161,8 @@ static const luaL_Reg AUDIO[] = {
     {"duration_ms", l_au_duration}, {"is_bluetooth", l_au_bluetooth},
     {"sfx_load", l_au_sfx_load}, {"sfx_play", l_au_sfx_play},
     {"sfx_free", l_au_sfx_free}, {"sfx_stop", l_au_sfx_stop},
+    {"wave_new", l_au_wave_new}, {"wave_play", l_au_wave_play}, {"wave_set", l_au_wave_set},
+    {"wave_stop", l_au_wave_stop}, {"wave_free", l_au_wave_free},
     {NULL, NULL}
 };
 
@@ -1214,6 +1317,42 @@ static const luaL_Reg VIDEO[] = {
     {"available", l_vi_available}, {"play", l_vi_play}, {"stats", l_vi_stats},
     {NULL, NULL}
 };
+
+/* --------------------------------------------------------------------------
+   orion.gb (0.14.0): blocking, as orion.video.
+   -------------------------------------------------------------------------- */
+static int l_gb_available(lua_State *L) { lua_pushboolean(L, o->gb->available()); return 1; }
+
+static int l_gb_play(lua_State *L)
+{
+    const int r = o->gb->play(luaL_checkstring(L, 1), lua_toboolean(L, 2));
+    if (r >= 0) { lua_pushboolean(L, 1); return 1; }
+    lua_pushnil(L);
+    lua_pushstring(L, o->gb->error());
+    return 2;
+}
+
+static int l_gb_stats(lua_State *L)
+{
+    int f = 0, ms = 0, sh = 0, cpu = 0, g = 0;
+    o->gb->stats(&f, &ms, &sh, &cpu, &g);
+    lua_createtable(L, 0, 5);
+    lua_pushinteger(L, f);   lua_setfield(L, -2, "frames");
+    lua_pushinteger(L, ms);  lua_setfield(L, -2, "ms");
+    lua_pushinteger(L, sh);  lua_setfield(L, -2, "shown");
+    lua_pushinteger(L, cpu); lua_setfield(L, -2, "cpu");
+    lua_pushinteger(L, g);   lua_setfield(L, -2, "gaps");
+    return 1;
+}
+
+static int l_gb_size(lua_State *L) { lua_pushinteger(L, o->gb->size((int)luaL_optinteger(L, 1, -1))); return 1; }
+
+static const luaL_Reg GB[] = {
+    {"size", l_gb_size},
+    {"available", l_gb_available}, {"play", l_gb_play}, {"stats", l_gb_stats},
+    {NULL, NULL}
+};
+
 
 static const luaL_Reg GPS[] = {
     {"available", l_gp_available}, {"on", l_gp_on}, {"off", l_gp_off},
@@ -2625,6 +2764,7 @@ void orion_lua_bind(lua_State *L, const orion_api_t *api)
     if ((api->version >= 0x000600u) && (api->music != NULL)) tabella(L, "music", MUSIC);
     if ((api->version >= 0x000700u) && (api->gps   != NULL)) tabella(L, "gps",   GPS);
     if ((api->version >= 0x000700u) && (api->video != NULL)) tabella(L, "video", VIDEO);
+    if ((api->version >= 0x000E00u) && (api->gb    != NULL)) tabella(L, "gb",    GB);
 
     /* File objects: methods in a metatable; __gc closes forgotten files
        (the firmware closes them on exit as well). */
